@@ -57,7 +57,24 @@
   - **Legal Top-5 Accuracy: `80.28%`** *(+9.07% over baseline `71.21%`)*
 - **Contribution:** Selects the candidate move beam at the root and supplies a bounded **~1-pawn GM policy prior** so quiet openings and strategic middlegame plans follow grandmaster intuition while tactics/mates override it.
 
-> *Note on architecture simplification:* Earlier experimental outcome-based Value and Multi-Task Strategic networks were evaluated during development and intentionally removed after benchmarking showed game-outcome labels introduced noisy opening valuations compared to our deterministic tapered alpha-beta evaluation.
+### Value & Strategic Networks (Trained During `18h 25m 56s` Pipeline — Removed)
+During the full 5-stage training run (**total wall time: `18h 25m 56s`** on `cuda:0`), two additional networks were also trained from scratch alongside the Policy Network:
+
+| Stage | Task | Wall Time | Result / Status |
+|---|---|---|---|
+| Stage 1/5 | Policy/value dataset preparation | `10m 53s` | Complete |
+| Stage 2/5 | Strategic/tactical target generation | `12m 41s` | Removed |
+| Stage 3/5 | Policy Network (20 epochs) | `5h 53m 48s` | **Active (`42.12%` Top-1 / `80.28%` Top-5)** |
+| Stage 4/5 | Value Network (early stopped @ ep 6) | `3h 57m 51s` | Removed (`val_MAE = 0.6299`, `val_RMSE = 0.7587`) |
+| Stage 5/5 | Strategic Multi-Task Network (early stopped @ ep 9) | `8h 10m 40s` | Removed (`val_value_MAE = 0.624968`; tactics `97%–99.4%`) |
+
+- **What they were:**
+  - **Value Network (`ChessValueNet`, `0.87 MB`):** Predicted final game outcome (`-1` loss to `+1` win) from the side-to-move perspective.
+  - **Strategic Multi-Task Network (`ChessStrategicNet`, `1.89 MB`):** Shared residual trunk predicting game outcome, 5 positional balance targets (material, center control, mobility, king safety, pawn structure), and 4 binary tactical flags (`in_check`, `fork`, `pinned`, `hanging_piece`).
+- **Why they were removed:**
+  - Both networks' value heads were supervised using **eventual game results** (`1-0`, `0-1`, `1/2-1/2`) rather than Stockfish centipawn evaluations. Because good opening moves still get labelled `-1` in games later lost, their opening estimates were noisy — for example, both networks scored **`1. a3` (`+0.18` / `+0.29`)** higher than **`1. e4` (`+0.07` / `+0.11`)**.
+  - This bias could not be corrected without retraining on engine-evaluated positions, and running extra neural forward passes at every search leaf slowed down alpha-beta search.
+  - Removing them and pairing the **Policy Network** directly with our strictly color-symmetric **tapered PST + quiescence alpha-beta search** produced noticeably stronger, faster, and more natural grandmaster play.
 
 ---
 
