@@ -1,0 +1,44 @@
+{
+  "run_id": "final_gm_20261226",
+  "started_at": "2026-12-26T10:32:13.059622+05:30",
+  "raw_dir": "C:\\Users\\AVS SAI TEJA\\Documents\\chess_nn_project\\data\\raw",
+  "data_dir": "C:\\Users\\AVS SAI TEJA\\Documents\\chess_nn_project\\data\\retrained_from_scratch",
+  "target_dir": "C:\\Users\\AVS SAI TEJA\\Documents\\chess_nn_project\\data\\retrained_phase3_targets",
+  "run_dir": "C:\\Users\\AVS SAI TEJA\\Documents\\chess_nn_project\\checkpoints\\training_runs\\final_gm_20261226",
+  "device": "cuda:0",
+  "training_from_scratch": true,
+  "stages": [
+    {
+      "name": "Preparing fresh policy/value dataset",
+      "status": "complete",
+      "duration_seconds": 653.14
+    },
+    {
+      "name": "Generating strategic/tactical targets",
+      "status": "complete",
+      "duration_seconds": 761.25
+    },
+    {
+      "name": "Training policy network from scratch",
+      "status": "complete",
+      "duration_seconds": 21228.14
+    },
+    {
+      "name": "Training game-outcome value network from scratch",
+      "status": "complete",
+      "duration_seconds": 14271.01
+    },
+    {
+      "name": "Training strategic/tactical network from scratch",
+      "status": "complete",
+      "duration_seconds": 29440.41
+    }
+  ],
+  "status": "complete",
+  "total_duration_seconds": 66355.64,
+  "completed_at": "2026-12-27T04:58:08.705238+05:30",
+  "active_policy": "C:\\Users\\AVS SAI TEJA\\Documents\\chess_nn_project\\checkpoints\\phase2_policy_diverse\\best_policy.pt",
+  "policy_checkpoint": "C:\\Users\\AVS SAI TEJA\\Documents\\chess_nn_project\\checkpoints\\training_runs\\final_gm_20261226\\policy\\best_policy.pt",
+  "value_checkpoint": "C:\\Users\\AVS SAI TEJA\\Documents\\chess_nn_project\\checkpoints\\training_runs\\final_gm_20261226\\value\\best_value.pt",
+  "strategic_checkpoint": "C:\\Users\\AVS SAI TEJA\\Documents\\chess_nn_project\\checkpoints\\training_runs\\final_gm_20261226\\strategic\\best_strategic.pt"
+}

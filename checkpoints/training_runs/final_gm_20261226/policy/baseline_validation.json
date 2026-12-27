@@ -1,0 +1,13 @@
+{
+  "validation_loss": 3.2878824985359008,
+  "legal_top1_accuracy": 0.04790386906522235,
+  "legal_top5_accuracy": 0.22452449957329593,
+  "initial_checkpoint": "",
+  "data_dir": "C:\\Users\\AVS SAI TEJA\\Documents\\chess_nn_project\\data\\retrained_from_scratch",
+  "distillation_enabled": false,
+  "distillation_weight": 0.0,
+  "distillation_temperature": 2.0,
+  "multi_pv_weight": 0.0,
+  "multi_pv_candidate_count": 0,
+  "validation_loss_type": "legal_move_cross_entropy"
+}

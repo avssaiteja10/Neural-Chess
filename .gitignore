@@ -1,0 +1,13 @@
+.venv/
+.venv_build_cpu/
+__pycache__/
+*.py[cod]
+build/
+dist/
+data/processed/
+data/raw/
+data/played_games/
+data/retrained_*/
+checkpoints/**/*.pt
+!checkpoints/.gitkeep
+stockfish.exe
