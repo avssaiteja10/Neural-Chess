@@ -173,7 +173,6 @@ def main():
 
     bot = NeuralChessBot(
         checkpoint_path=args.checkpoint,
-        value_checkpoint_path=args.value_checkpoint,
         device=args.device,
     )
 

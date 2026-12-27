@@ -45,15 +45,12 @@ class TrainAllModelsTests(unittest.TestCase):
             overwrite_generated_data=False,
         )
 
-    def test_plan_trains_three_models_without_loading_existing_checkpoints(self):
+    def test_plan_trains_policy_model_without_loading_existing_checkpoints(self):
         plan = self.plan()
-        self.assertEqual(len(plan), 5)
-        self.assertIn("src.training.train_policy", plan[2][1])
-        self.assertIn("src.training.train_value", plan[3][1])
-        self.assertIn("src.training.train_strategic", plan[4][1])
-        self.assertNotIn("--init-checkpoint", plan[2][1])
-        self.assertNotIn("--init-checkpoint", plan[3][1])
-        self.assertNotIn("--init-value-checkpoint", plan[4][1])
+        self.assertEqual(len(plan), 2)
+        self.assertIn("src.data.prepare_dataset", plan[0][1])
+        self.assertIn("src.training.train_policy", plan[1][1])
+        self.assertNotIn("--init-checkpoint", plan[1][1])
 
     def test_policy_install_preserves_existing_model_without_permission(self):
         root = Path(self.temp_dir.name)
@@ -116,7 +113,7 @@ class TrainAllModelsTests(unittest.TestCase):
 
         manifest = json.loads((run_dir / "training_run.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["status"], "complete")
-        self.assertEqual(len(manifest["stages"]), 5)
+        self.assertEqual(len(manifest["stages"]), 2)
         self.assertEqual(active_policy.read_bytes(), b"trained policy")
 
     def test_dry_run_does_not_create_training_outputs(self):
@@ -159,7 +156,7 @@ class TrainAllModelsTests(unittest.TestCase):
                 "--device", "cpu",
             ])
         self.assertEqual(code, 0)
-        self.assertEqual(buffer.getvalue().count("--batch-size 256"), 3)
+        self.assertEqual(buffer.getvalue().count("--batch-size 256"), 1)
 
 
 if __name__ == "__main__":

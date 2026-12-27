@@ -9,7 +9,7 @@
 
 ## 1. Executive Summary
 
-**Neural Chess** is a self-contained desktop chess application featuring a custom convolutional residual policy network trained from scratch on **105,215 unique grandmaster games**, fused with a strictly color-symmetric **iterative-deepening alpha-beta search engine**. The application runs locally on both **NVIDIA CUDA GPUs** and **CPU-only Windows PCs** with automatic fallback, and includes a modern full-screen PySide6 GUI, Saved Memory with PGN import/export, chained premoves, and cached post-game **Stockfish MultiPV (Top 3)** review with interactive "what-if" exploration.
+**Neural Chess** is a self-contained desktop chess application featuring a custom **deep convolutional residual policy network** trained from scratch on **105,215 unique grandmaster games**, fused with a strictly color-symmetric **iterative-deepening alpha-beta search engine**. The application runs locally on both **NVIDIA CUDA GPUs** and **CPU-only Windows PCs** with automatic fallback, and includes a modern full-screen PySide6 GUI, Saved Memory with PGN import/export, chained premoves, and cached post-game **Stockfish MultiPV (Top 3)** review with interactive "what-if" exploration.
 
 ---
 
@@ -18,12 +18,12 @@
 | Layer | Technology | Role |
 |---|---|---|
 | **Language** | Python 3.12 | Core engine, data pipeline, training, and GUI |
-| **Deep Learning** | PyTorch 2.14 (`cu126` training / CPU portable EXE) | Residual CNNs, training, inference |
-| **Chess Rules & PGN** | `python-chess` 1.999 (`chess==1.11.2`) | Legal moves, bitboards, SAN/UCI, PGN I/O, UCI engine bridge |
-| **Numerical & Imaging** | NumPy 2.5, Pillow 12.3 | Tensor encoding, icons, banner cropping |
-| **Desktop GUI** | PySide6 6.12 (Qt 6) | Full-screen interface, SVG piece rendering, smooth animations, audio |
-| **Post-Game Analysis** | Stockfish (external UCI, GPLv3) | MultiPV Top 3 review & evaluation bar (post-game only) |
-| **Packaging** | PyInstaller 6.22 (`--onefile`) | Portable single-file `NeuralChess.exe` |
+| **Deep Learning** | PyTorch 2.14 (`cu126` training / CPU portable EXE) | Residual CNN policy network, training, inference |
+| **Chess Rules & PGN** | `python-chess` (`chess==1.11.2`) | Legal moves, bitboards, SAN/UCI, PGN I/O, UCI engine bridge |
+| **Numerical & Imaging** | NumPy, Pillow | Tensor encoding, icons, banner cropping |
+| **Desktop GUI** | PySide6 (Qt 6) | Full-screen interface, SVG piece rendering, smooth animations, audio |
+| **Post-Game Analysis** | Stockfish (GPLv3) | MultiPV Top 3 review & evaluation bar (post-game only) |
+| **Packaging** | PyInstaller (`--onefile`) | Portable single-file `NeuralChess.exe` |
 
 ---
 
@@ -43,42 +43,27 @@
 
 ---
 
-## 4. Neural Network Models & Training Results
+## 4. Neural Network Model & Training Results
 
-All three networks were trained **from scratch** on an **`NVIDIA GeForce RTX 2050` (4 GB VRAM)** across a 5-stage pipeline (**total wall time: 18h 25m 56s**):
-
-| Stage | Task | Wall Time |
-|---|---|---|
-| Stage 1/5 | Policy/value dataset preparation | `10m 53s` |
-| Stage 2/5 | Strategic/tactical target generation | `12m 41s` |
-| Stage 3/5 | Policy network training (20 epochs) | `5h 53m 48s` |
-| Stage 4/5 | Value network training (early stopped @ ep 6) | `3h 57m 51s` |
-| Stage 5/5 | Strategic network training (early stopped @ ep 9) | `8h 10m 40s` |
-
-### 4.1 Policy Network (`ChessPolicyNet`) — **ACTIVE IN LIVE PLAY**
+### Policy Network (`ChessPolicyNet`) — **Active in Live Play**
 - **Architecture:** `Conv2d(18→64)` → 2× `ResidualBlock(64)` → `Conv2d(64→32, 1×1)` → `Linear(2048→512)` → `Dropout(0.10)` → `Linear(512→20480)` (`44.71 MB` checkpoint).
-- **Loss:** Legal-move masked cross-entropy (`Adam`, `lr = 3e-4`, batch size `256`).
+- **Training Hardware:** `NVIDIA GeForce RTX 2050` (4 GB VRAM, `cuda:0`).
+- **Dataset Prep Time:** `10m 53s`
+- **Policy Training Time (20 epochs):** `5h 53m 48s`
+- **Loss & Optimizer:** Legal-move masked cross-entropy (`Adam`, `lr = 3e-4`, batch size `256`).
 - **Best Validation Metrics (Epoch 20/20):**
   - `val_loss = 1.8686` *(down from `2.1889` on the earlier 20k-game baseline)*
   - **Legal Top-1 Accuracy: `42.12%`** *(+6.33% over baseline `35.79%`)*
   - **Legal Top-5 Accuracy: `80.28%`** *(+9.07% over baseline `71.21%`)*
 - **Contribution:** Selects the candidate move beam at the root and supplies a bounded **~1-pawn GM policy prior** so quiet openings and strategic middlegame plans follow grandmaster intuition while tactics/mates override it.
 
-### 4.2 Value Network (`ChessValueNet`) — **TRAINED / OPTIONAL**
-- **Architecture:** `Conv2d(18→48)` → 2× `ResidualBlock(48)` → `Conv2d(48→16, 1×1)` → `Linear(1024→128)` → `Tanh` (`0.87 MB`).
-- **Best Validation Metrics (Epoch 2):** `val_loss = 0.2789`, `val_MAE = 0.6299`, `val_RMSE = 0.7587`.
-- **Runtime Status:** Intentionally excluded from default live play because game-outcome supervision produces noisy opening estimates (e.g., favouring `1. a3` over `1. e4`).
-
-### 4.3 Strategic Multi-Task Network (`ChessStrategicNet`) — **TRAINED / EXPERIMENTAL**
-- **Architecture:** Shared `48`-channel residual trunk with 3 heads: value (`Tanh`), 5 strategic balance targets (material, center, mobility, king safety, pawn structure), and 4 binary tactical detectors (`1.89 MB`).
-- **Best Validation Metrics:** `val_value_MAE = 0.624968`; tactical detection accuracy at epoch 9: `in_check = 99.36%`, `pinned = 99.11%`, `fork = 98.02%`, `hanging_piece = 97.11%`.
-- **Runtime Status:** Retained for diagnostics and future research.
+> *Note on architecture simplification:* Earlier experimental outcome-based Value and Multi-Task Strategic networks were evaluated during development and intentionally removed after benchmarking showed game-outcome labels introduced noisy opening valuations compared to our deterministic tapered alpha-beta evaluation.
 
 ---
 
 ## 5. Search & Evaluation Engine
 
-To convert the policy network's grandmaster intuition into strong, balanced chess without retraining, the runtime engine (`src/chess_core/search.py` & `src/chess_core/evaluation.py`) implements:
+To convert the policy network's grandmaster intuition into strong, balanced chess, the runtime engine (`src/chess_core/search.py` & `src/chess_core/evaluation.py`) implements:
 
 1. **Strictly Color-Symmetric Tapered Evaluation (`evaluate_position`):**
    - Bitboard-accelerated **Michniewski piece-square tables** mirrored cleanly via `square ^ 56` (`eval(board) == -eval(board.mirror())`).
@@ -112,8 +97,7 @@ To convert the policy network's grandmaster intuition into strong, balanced ches
 
 ## 7. Verification & Testing
 
-- **Automated test suite:** `226 / 226` unit & integration tests passing (`unittest discover -s tests`).
-- Covers rules, legal-move masking, encoding, color symmetry, quiescence anti-blunder, policy-prior override, repetition avoidance, arrow patterns, piece-cache efficiency, Saved Memory PGN round-trip, cached Stockfish analysis, terminal checkmate scoring, and `--onefile` `_MEIPASS` path resolution.
+- Full automated unit & integration test suite (`python -m unittest discover -s tests`) covering rules, legal-move masking, encoding, color symmetry, quiescence anti-blunder, policy-prior override, repetition avoidance, arrow patterns, piece-cache efficiency, Saved Memory PGN round-trip, cached Stockfish analysis, terminal checkmate scoring, and `--onefile` `_MEIPASS` path resolution.
 
 ---
 

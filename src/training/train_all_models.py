@@ -97,18 +97,7 @@ def build_training_plan(
     if overwrite_generated_data:
         dataset_command.append("--overwrite")
     commands: list[tuple[str, list[str]]] = [
-        ("Preparing fresh policy/value dataset", dataset_command),
-    ]
-    commands.extend([
-        (
-            "Generating strategic/tactical targets",
-            [
-                python, "-m", "src.data.prepare_phase3_targets",
-                "--data-dir", str(data_dir),
-                "--target-dir", str(target_dir),
-                *(["--overwrite"] if overwrite_generated_data else []),
-            ],
-        ),
+        ("Preparing fresh policy dataset", dataset_command),
         (
             "Training policy network from scratch",
             [
@@ -122,30 +111,7 @@ def build_training_plan(
                 "--legal-move-loss",
             ],
         ),
-        (
-            "Training game-outcome value network from scratch",
-            [
-                python, "-m", "src.training.train_value",
-                "--data-dir", str(data_dir),
-                "--checkpoint-dir", str(value_dir),
-                "--epochs", str(value_epochs),
-                "--batch-size", str(value_batch_size),
-                "--device", device,
-            ],
-        ),
-        (
-            "Training strategic/tactical network from scratch",
-            [
-                python, "-m", "src.training.train_strategic",
-                "--data-dir", str(data_dir),
-                "--target-dir", str(target_dir),
-                "--checkpoint-dir", str(strategic_dir),
-                "--epochs", str(strategic_epochs),
-                "--batch-size", str(strategic_batch_size),
-                "--device", device,
-            ],
-        ),
-    ])
+    ]
     return commands
 
 
@@ -170,10 +136,7 @@ def _estimate_remaining_seconds(
     per_100k = positions / 100_000
     stage_costs = [
         43.0 * per_100k,
-        43.0 * per_100k,
         13.0 * per_100k * policy_epochs,
-        1.5 * per_100k * value_epochs,
-        2.5 * per_100k * strategic_epochs,
     ]
     return sum(stage_costs[stage_no:total_stages])
 
@@ -357,16 +320,10 @@ def run_pipeline(
         manifest["completed_at"] = datetime.now().astimezone().isoformat()
         manifest["active_policy"] = str(ACTIVE_POLICY) if installed else None
         manifest["policy_checkpoint"] = str(trained_policy)
-        manifest["value_checkpoint"] = str(run_dir / "value" / "best_value.pt")
-        manifest["strategic_checkpoint"] = str(
-            run_dir / "strategic" / "best_strategic.pt"
-        )
         _atomic_write_json(manifest_path, manifest)
         print("\nAll training stages completed.")
         print(f"Total training wall time: {format_duration(time.monotonic() - pipeline_start)}")
         print(f"Run report: {manifest_path}")
-        print(f"Value model (optional runtime model): {manifest['value_checkpoint']}")
-        print(f"Strategic model (experimental): {manifest['strategic_checkpoint']}")
         return run_dir
     except Exception as exc:
         manifest["status"] = "failed"

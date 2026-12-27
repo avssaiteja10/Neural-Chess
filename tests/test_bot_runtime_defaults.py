@@ -19,7 +19,6 @@ class RuntimePathTests(unittest.TestCase):
 
 class BotDefaultCheckpointTests(unittest.TestCase):
     def test_default_policy_points_to_accepted_phase2_checkpoint(self):
-        # Keep this test independent of the presence of local model files.
         with patch.object(Path, "is_file", return_value=False), patch.object(
             Path, "exists", return_value=False
         ):
@@ -30,15 +29,6 @@ class BotDefaultCheckpointTests(unittest.TestCase):
             resolve_app_path("checkpoints/phase2_policy_diverse/best_policy.pt"),
         )
         self.assertFalse(bot.has_trained_model)
-
-    def test_experimental_phase3_model_is_not_loaded_implicitly(self):
-        with patch.object(Path, "is_file", return_value=False), patch.object(
-            Path, "exists", return_value=False
-        ):
-            bot = NeuralChessBot(device="cpu")
-
-        self.assertFalse(bot.has_value_model)
-        self.assertFalse(bot.has_strategic_model)
 
 
 if __name__ == "__main__":

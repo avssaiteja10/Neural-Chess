@@ -12,12 +12,7 @@ from src.chess_core.bot import NeuralChessBot, SELF_PLAY_SEARCH_SETTINGS
 
 class BotSearchPriorityTests(unittest.TestCase):
     def make_bot(self):
-        # Avoid loading a checkpoint; the move scorer and search function are
-        # replaced below so these tests validate controller routing only.
         bot = NeuralChessBot.__new__(NeuralChessBot)
-        bot._value_cache = {}
-        bot.value_model = None
-        bot.strategic_model = None
         return bot
 
     def test_low_human_levels_search_policy_ranked_legal_candidates(self):
@@ -87,7 +82,6 @@ class BotSearchPriorityTests(unittest.TestCase):
                     search.call_args.kwargs["root_policy_scores"],
                     expected_scores,
                 )
-                self.assertIsNone(search.call_args.kwargs["value_evaluator"])
 
 
 if __name__ == "__main__":
