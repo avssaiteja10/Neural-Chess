@@ -272,6 +272,20 @@ class UiAndMemoryTests(unittest.TestCase):
             with _patch.object(sys, "frozen", True, create=True), _patch.object(sys, "_MEIPASS", tmp, create=True):
                 self.assertEqual(resolve_app_path("assets/hello.txt"), sentinel.resolve())
 
+    def test_stockfish_popen_hides_console_window_on_windows(self):
+        import subprocess
+        from src.gui.main import _stockfish_popen_kwargs
+        kwargs = _stockfish_popen_kwargs()
+        if os.name == "nt":
+            self.assertEqual(
+                kwargs.get("creationflags"),
+                getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+            )
+            self.assertIn("startupinfo", kwargs)
+            self.assertEqual(kwargs["startupinfo"].wShowWindow, getattr(subprocess, "SW_HIDE", 0))
+        else:
+            self.assertEqual(kwargs, {})
+
 
 if __name__ == "__main__":
     unittest.main()

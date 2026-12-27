@@ -11,6 +11,7 @@ import math
 import io
 import os
 import random
+import subprocess
 import sys
 import threading
 import time
@@ -565,6 +566,31 @@ class EvaluationGraph(QWidget):
         painter.end()
 
 
+def _stockfish_popen_kwargs() -> dict:
+    """Prevent Windows from spawning a visible console window for stockfish.exe."""
+    if os.name != "nt":
+        return {}
+    kwargs: dict = {
+        "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+    }
+    startupinfo_cls = getattr(subprocess, "STARTUPINFO", None)
+    if startupinfo_cls is not None:
+        si = startupinfo_cls()
+        si.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 1)
+        si.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+        kwargs["startupinfo"] = si
+    return kwargs
+
+
+def _open_uci_engine(executable: Path, timeout: float = 10.0) -> chess.engine.SimpleEngine:
+    """Launch a UCI engine cleanly with hidden console on Windows."""
+    return chess.engine.SimpleEngine.popen_uci(
+        str(executable),
+        timeout=timeout,
+        **_stockfish_popen_kwargs(),
+    )
+
+
 def _terminal_centipawns(board: chess.Board) -> int | None:
     """Exact White-perspective centipawn/mate encoding for terminal positions."""
     if board.is_checkmate():
@@ -595,7 +621,7 @@ class StockfishReviewWorker(QThread):
     def run(self):
         engine = None
         try:
-            engine = chess.engine.SimpleEngine.popen_uci(str(self.executable), timeout=2.5)
+            engine = _open_uci_engine(self.executable)
             options = {}
             if "Threads" in engine.options:
                 options["Threads"] = 2
@@ -717,7 +743,7 @@ class StockfishTopMovesWorker(QThread):
             if board.is_game_over():
                 self.completed.emit(self.request_id, [])
                 return
-            engine = chess.engine.SimpleEngine.popen_uci(str(self.executable), timeout=2.5)
+            engine = _open_uci_engine(self.executable)
             if "Threads" in engine.options:
                 engine.configure({"Threads": 2})
             infos = engine.analyse(

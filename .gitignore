@@ -1,5 +1,6 @@
 .venv/
 .venv_build_cpu/
+.agents/
 __pycache__/
 *.py[cod]
 build/
