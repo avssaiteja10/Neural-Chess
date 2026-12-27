@@ -286,6 +286,100 @@ class UiAndMemoryTests(unittest.TestCase):
         else:
             self.assertEqual(kwargs, {})
 
+    def test_saved_memory_dialog_v2_headings_and_turn_lines(self):
+        from src.gui.main import SavedMemoryDialog
+        with tempfile.TemporaryDirectory() as tmp:
+            store = GameMemoryStore(Path(tmp) / "mem.json")
+            w = self._window()
+            try:
+                w.game_memory = store
+                # Empty store should render cleanly without crashing.
+                empty_dlg = SavedMemoryDialog(w)
+                self.assertEqual(empty_dlg.count_pill.text(), "0 ARCHIVED MATCHES")
+                self.assertEqual(empty_dlg.event_heading_label.text(), "No Saved Matches")
+                empty_dlg.close()
+
+                board = chess.Board()
+                for san in ("e4", "e5", "Nf3", "Nc6"):
+                    board.push_san(san)
+                store.save_game(
+                    board, mode="human", human_color=chess.WHITE, level=5,
+                    ai_levels={chess.WHITE: 5, chess.BLACK: 5},
+                    actual_winner=chess.WHITE, actual_draw=False, reason="test",
+                    time_control_label="5m + 0",
+                )
+                dlg = SavedMemoryDialog(w)
+                self.assertEqual(dlg.count_pill.text(), "1 ARCHIVED MATCH")
+                self.assertEqual(dlg.event_heading_label.text(), "Neural Chess Match")
+                self.assertIn("Site:", dlg.site_subheading_label.text())
+                self.assertIn("Date:", dlg.date_subheading_label.text())
+                rendered = dlg.pgn_view.toPlainText()
+                self.assertIn("1.", rendered)
+                self.assertIn("2.", rendered)
+                self.assertIn("e4", rendered)
+                self.assertIn("Nf3", rendered)
+                # Ensure turn 1 and turn 2 are on separate lines.
+                lines = [ln.strip() for ln in rendered.splitlines() if ln.strip()]
+                turn1_idx = next(i for i, ln in enumerate(lines) if "1." in ln or "e4" in ln)
+                turn2_idx = next(i for i, ln in enumerate(lines) if "2." in ln or "Nf3" in ln)
+                self.assertLess(turn1_idx, turn2_idx)
+                dlg.close()
+            finally:
+                self._cleanup(w)
+
+    def test_board_only_ai_vs_ai_dual_icons_and_opposing_bubbles(self):
+        w = self._window()
+        try:
+            w.mode = "ai_vs_ai"
+            w.ai_levels = {chess.WHITE: 8, chess.BLACK: 10}
+            w._set_board_only_mode(True)
+            self.assertFalse(w.board_black_ai_box.isHidden())
+            self.assertFalse(w.board_white_ai_box.isHidden())
+            self.assertTrue(w.board_only_ultron_avatar.isHidden())
+            self.assertTrue(w.board_black_ai_bubble._tail_down)
+            self.assertFalse(w.board_white_ai_bubble._tail_down)
+
+            w.board_black_ai_bubble.hide_now()
+            w.board_white_ai_bubble.hide_now()
+            w._last_speaking_ai_color = chess.BLACK
+            w._on_ultron_comment("BLACK SPEAKS")
+            self.assertFalse(w.board_black_ai_bubble.isHidden())
+            self.assertTrue(w.board_white_ai_bubble.isHidden())
+
+            w._last_speaking_ai_color = chess.WHITE
+            w._on_ultron_comment("WHITE SPEAKS")
+            self.assertFalse(w.board_white_ai_bubble.isHidden())
+
+            w.board_black_ai_bubble.hide_now()
+            w.board_white_ai_bubble.hide_now()
+            w._set_board_only_mode(False)
+        finally:
+            self._cleanup(w)
+
+    def test_normal_mode_ai_vs_ai_highlights_speaking_ai(self):
+        w = self._window()
+        try:
+            w.mode = "human"
+            w._sync_ai_speaker_ui()
+            self.assertTrue(w.ai_speaker_strip.isHidden())
+            self.assertFalse(w.player_label.isHidden())
+
+            w.mode = "ai_vs_ai"
+            w.ai_levels = {chess.WHITE: 7, chess.BLACK: 9}
+            w._last_speaking_ai_color = chess.BLACK
+            w._sync_ai_speaker_ui()
+            self.assertFalse(w.ai_speaker_strip.isHidden())
+            self.assertTrue(w.player_label.isHidden())
+            self.assertIn("SPEAKING", w.black_ai_speaker_pill.text())
+            self.assertNotIn("SPEAKING", w.white_ai_speaker_pill.text())
+
+            w._last_speaking_ai_color = chess.WHITE
+            w._sync_ai_speaker_ui()
+            self.assertIn("SPEAKING", w.white_ai_speaker_pill.text())
+            self.assertNotIn("SPEAKING", w.black_ai_speaker_pill.text())
+        finally:
+            self._cleanup(w)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -47,7 +47,7 @@ class TestUltronLatestUISourceAcceptance(unittest.TestCase):
         self.assertIn('is_last_row=(offset + 2 >= len(move_stack))', SOURCE)
 
     def test_antagonist_backdrop_and_efficiency(self):
-        self.assertIn('#040509', SOURCE)
+        self.assertIn('#060D1E', SOURCE)
         self.assertIn('def hideEvent(self, event):\n        self._timer.stop()', SOURCE)
 
     def test_multi_premove_board_only_intro_and_sounds(self):

@@ -22,7 +22,7 @@ class UltronAntagonistThemeContractTests(unittest.TestCase):
 
     def test_background_uses_cached_obsidian_backdrop_without_blur_lag(self):
         self.assertIn("def _ensure_backdrop(self) -> QPixmap:", SOURCE)
-        self.assertIn('QColor("#040509")', SOURCE)
+        self.assertIn('QColor("#060D1E")', SOURCE)
         self.assertIn("self._cached_backdrop = None", SOURCE)
         self.assertNotIn("QGraphicsDropShadowEffect(widget)", SOURCE)
 

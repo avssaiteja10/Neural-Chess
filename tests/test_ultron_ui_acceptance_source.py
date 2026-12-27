@@ -51,7 +51,7 @@ class UltronUiAcceptanceSourceTests(unittest.TestCase):
     def test_background_uses_cached_obsidian_backdrop_without_edge_waves(self):
         self.assertIn("def _ensure_backdrop(self) -> QPixmap:", MAIN)
         self.assertIn("painter.drawPixmap(0, 0, self._ensure_backdrop())", MAIN)
-        self.assertIn('QColor("#040509")', MAIN)
+        self.assertIn('QColor("#060D1E")', MAIN)
         self.assertNotIn("def _edge_wave(", MAIN)
 
     def test_fullscreen_shortcuts_are_application_wide(self):

@@ -7,6 +7,7 @@ Side and difficulty are selected only when starting a new game.
 
 from __future__ import annotations
 
+import html
 import math
 import io
 import os
@@ -47,6 +48,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSpinBox,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
@@ -102,7 +104,7 @@ PROMOTION_CHOICES = {
 
 APP_STYLE = """
 QMainWindow, QWidget#appRoot {
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #05060A,stop:0.5 #0B0E16,stop:1 #06070B);
+    background: qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #060D1E,stop:0.5 #0E1A34,stop:1 #071022);
     color: #EEF2F8;
     font-family: "Segoe UI";
     font-size: 10pt;
@@ -564,6 +566,26 @@ class EvaluationGraph(QWidget):
         painter.drawText(badge_rect.adjusted(2, 1, -2, -1),
                          Qt.AlignmentFlag.AlignCenter, value)
         painter.end()
+
+
+def _make_back_arrow_icon(size: int = 18, color: str = "#F4F7FC") -> QIcon:
+    """Render a crisp, anti-aliased HiDPI vector left-arrow icon."""
+    scale = 2
+    px = size * scale
+    pix = QPixmap(px, px)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(QColor(color), 2.3 * scale, Qt.PenStyle.SolidLine,
+               Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    cy = px / 2.0
+    p.drawLine(QPointF(px * 0.24, cy), QPointF(px * 0.78, cy))
+    p.drawLine(QPointF(px * 0.24, cy), QPointF(px * 0.48, px * 0.26))
+    p.drawLine(QPointF(px * 0.24, cy), QPointF(px * 0.48, px * 0.74))
+    p.end()
+    pix.setDevicePixelRatio(scale)
+    return QIcon(pix)
 
 
 def _stockfish_popen_kwargs() -> dict:
@@ -2040,13 +2062,25 @@ class UltronCommentBanner(QWidget):
 
 
 class BoardCommentBubble(QWidget):
-    """Pop-up speech bubble drawn over the board in Board-Only mode."""
+    """Pop-up speech bubble drawn beside the board in Board-Only mode."""
 
-    def __init__(self, parent=None):
+    def __init__(
+        self,
+        parent=None,
+        *,
+        tail_down: bool = True,
+        border_color: str = "#E01E37",
+        fixed_height: int = 112,
+        retain_space: bool = False,
+    ):
         super().__init__(parent)
+        self._tail_down = bool(tail_down)
+        self._border_color = QColor(border_color)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.setFixedHeight(112)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(fixed_height)
+        sp = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        sp.setRetainSizeWhenHidden(bool(retain_space))
+        self.setSizePolicy(sp)
         self._text = ""
         self._outgoing = ""
         self._started = time.monotonic()
@@ -2113,23 +2147,35 @@ class BoardCommentBubble(QWidget):
             opacity *= 1.0 - h
         painter.setOpacity(max(0.0, opacity))
         w = max(120.0, self.width() - 12.0)
-        h_box = max(62.0, self.height() - 22.0)
-        cx, cy = self.width() / 2.0, h_box / 2.0 + 4.0
+        h_box = max(56.0, self.height() - 22.0)
+        cx = self.width() / 2.0
+        cy = (h_box / 2.0 + 4.0) if self._tail_down else (self.height() - h_box / 2.0 - 4.0)
         painter.translate(cx, cy)
         painter.scale(scale, scale)
         rect = QRectF(-w / 2.0, -h_box / 2.0, w, h_box)
-        painter.setPen(QPen(QColor(224, 30, 55, 230), 1.4))
-        painter.setBrush(QColor(8, 10, 16, 236))
-        painter.drawRoundedRect(rect, 14, 14)
-        tail = QPolygonF([
-            QPointF(-10, h_box / 2.0 - 0.5), QPointF(10, h_box / 2.0 - 0.5), QPointF(0, h_box / 2.0 + 11),
-        ])
+        border = QColor(self._border_color)
+        border.setAlpha(235)
+        painter.setPen(QPen(border, 1.5))
+        painter.setBrush(QColor(8, 13, 24, 240))
+        painter.drawRoundedRect(rect, 13, 13)
+        if self._tail_down:
+            tail = QPolygonF([
+                QPointF(-10, h_box / 2.0 - 0.5),
+                QPointF(10, h_box / 2.0 - 0.5),
+                QPointF(0, h_box / 2.0 + 11),
+            ])
+        else:
+            tail = QPolygonF([
+                QPointF(-10, -h_box / 2.0 + 0.5),
+                QPointF(10, -h_box / 2.0 + 0.5),
+                QPointF(0, -h_box / 2.0 - 11),
+            ])
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawPolygon(tail)
-        painter.setFont(QFont("Consolas", 9, QFont.Weight.DemiBold))
-        painter.setPen(QColor("#F3F6FB"))
+        painter.setFont(QFont("Consolas", 8 if self.height() < 100 else 9, QFont.Weight.DemiBold))
+        painter.setPen(QColor("#F1F5F9"))
         flags = Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap
-        inner = rect.adjusted(14, 4, -14, -4)
+        inner = rect.adjusted(12, 4, -12, -4)
         if self._outgoing and t < 0.5:
             painter.save()
             painter.setOpacity(max(0.0, opacity * (1.0 - t / 0.5)))
@@ -2150,7 +2196,9 @@ class AnimatedUltronBackground(QWidget):
         self._cached_backdrop: QPixmap | None = None
         self._cached_size: tuple[int, int] | None = None
         self._ember_sprite = self._build_radial_sprite(44, (255, 76, 92), (185, 16, 36))
+        self._cyan_sprite = self._build_radial_sprite(44, (56, 189, 248), (14, 116, 190))
         self._aura_sprite = self._build_radial_sprite(140, (210, 22, 46), (95, 6, 20))
+        self._cyan_aura = self._build_radial_sprite(140, (56, 189, 248), (15, 45, 95))
         rng = random.Random(20261225)
         self._sparks = [
             (
@@ -2224,55 +2272,63 @@ class AnimatedUltronBackground(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
         base = QLinearGradient(0, 0, w, h)
-        base.setColorAt(0.0, QColor("#040509"))
-        base.setColorAt(0.32, QColor("#0B0E17"))
-        base.setColorAt(0.64, QColor("#150810"))
-        base.setColorAt(1.0, QColor("#040508"))
+        base.setColorAt(0.0, QColor("#060D1E"))
+        base.setColorAt(0.35, QColor("#0C1A36"))
+        base.setColorAt(0.68, QColor("#112447"))
+        base.setColorAt(1.0, QColor("#071022"))
         p.fillRect(pixmap.rect(), QBrush(base))
 
-        # Brushed diagonal titanium armor striations.
-        p.setPen(QPen(QColor(52, 66, 90, 26), 1.0))
-        for offset in range(-h, w + h, 56):
-            p.drawLine(offset, 0, offset - h, h)
+        # Subtle blueprint neural-tensor grid.
+        p.setPen(QPen(QColor(56, 189, 248, 18), 1.0))
+        for x in range(0, w, 48):
+            p.drawLine(x, 0, x, h)
+        for y in range(0, h, 48):
+            p.drawLine(0, y, w, y)
 
-        # Hexagonal cybernetic honeycomb mesh along outer border zones.
-        hex_r = 22.0
-        dx = hex_r * 1.5
-        dy = hex_r * math.sqrt(3.0)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        for col in range(int(w / dx) + 2):
-            cx = col * dx
-            for row in range(int(h / dy) + 2):
-                cy = row * dy + (dy / 2.0 if col % 2 else 0.0)
-                if 135 < cx < w - 135 and 120 < cy < h - 120:
-                    continue
-                edge_dist = min(cx, w - cx, cy, h - cy)
-                alpha = max(10, min(42, int(44 - edge_dist * 0.22)))
-                p.setPen(QPen(QColor(185, 28, 48, alpha), 1.0))
-                poly = QPolygonF([
-                    QPointF(cx + hex_r * math.cos(a), cy + hex_r * math.sin(a))
-                    for a in (0.0, math.pi / 3, 2 * math.pi / 3, math.pi, 4 * math.pi / 3, 5 * math.pi / 3)
-                ])
-                p.drawPolygon(poly)
-
-        # Ambient reactor core glows behind board and status cards (baked once).
-        for cx, cy, rad, rgba in (
-            (0.32, 0.52, 0.44, (145, 16, 36, 72)),
-            (0.84, 0.30, 0.36, (125, 12, 32, 58)),
-            (0.02, 0.05, 0.32, (165, 20, 42, 78)),
-            (0.98, 0.95, 0.34, (150, 14, 34, 72)),
+        # Ambient cyan-indigo and coral glows behind board and side cards.
+        for cx, cy, rad, col in (
+            (0.36, 0.52, 0.45, QColor(56, 189, 248, 68)),
+            (0.86, 0.25, 0.34, QColor(240, 68, 84, 48)),
+            (0.06, 0.12, 0.30, QColor(99, 102, 241, 58)),
+            (0.92, 0.90, 0.32, QColor(56, 189, 248, 52)),
         ):
             vignette = QRadialGradient(QPointF(w * cx, h * cy), max(w, h) * rad)
-            vignette.setColorAt(0.0, QColor(*rgba))
-            vignette.setColorAt(0.55, QColor(50, 5, 14, 24))
-            vignette.setColorAt(1.0, QColor(4, 5, 9, 0))
+            vignette.setColorAt(0.0, col)
+            vignette.setColorAt(1.0, QColor(7, 16, 34, 0))
             p.fillRect(pixmap.rect(), QBrush(vignette))
 
-        # Double-bevel tactical HUD perimeter frame.
-        p.setPen(QPen(QColor(160, 24, 42, 95), 1.2))
+        # Cached neural constellation nodes & glowing synaptic lines.
+        const_rng = random.Random(42)
+        nodes = [
+            (const_rng.uniform(12, max(24, w - 12)), const_rng.uniform(12, max(24, h - 12)), const_rng.random() > 0.32)
+            for _ in range(44)
+        ]
+        for i in range(len(nodes)):
+            x1, y1, c1 = nodes[i]
+            for j in range(i + 1, len(nodes)):
+                x2, y2, _ = nodes[j]
+                d = math.hypot(x2 - x1, y2 - y1)
+                if d < 170:
+                    alpha = int(max(12, (1.0 - d / 170.0) * 95))
+                    col = QColor(56, 189, 248, alpha) if c1 else QColor(240, 68, 84, alpha)
+                    p.setPen(QPen(col, 1.1))
+                    p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
+        for nx, ny, is_cyan in nodes:
+            glow = QRadialGradient(QPointF(nx, ny), 10)
+            base_c = QColor(56, 189, 248, 175) if is_cyan else QColor(240, 68, 84, 155)
+            edge_c = QColor(56, 189, 248, 0) if is_cyan else QColor(240, 68, 84, 0)
+            glow.setColorAt(0.0, base_c)
+            glow.setColorAt(1.0, edge_c)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(glow)
+            p.drawEllipse(QPointF(nx, ny), 10, 10)
+            p.setBrush(QColor("#E0F2FE") if is_cyan else QColor("#FFE4E6"))
+            p.drawEllipse(QPointF(nx, ny), 2.4, 2.4)
+
+        # Crisp thin cyber-cyan perimeter frame.
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(56, 189, 248, 95), 1.4))
         p.drawRect(6, 6, max(1, w - 13), max(1, h - 13))
-        p.setPen(QPen(QColor(72, 86, 110, 65), 1.0))
-        p.drawRect(11, 11, max(1, w - 23), max(1, h - 23))
         p.end()
 
         self._cached_backdrop = pixmap
@@ -2286,32 +2342,34 @@ class AnimatedUltronBackground(QWidget):
         painter.drawPixmap(0, 0, self._ensure_backdrop())
 
         phase_tau = self._phase * math.tau
-        # Breathing corner reactor nodes (fast sprite blits).
+        # Alternating cyan/coral corner node pulses.
         for idx, (nx, ny) in enumerate(((6, 6), (w - 6, 6), (6, h - 6), (w - 6, h - 6))):
-            pulse = 0.38 + 0.36 * math.sin(phase_tau * 2.0 + idx * 1.4)
+            pulse = 0.34 + 0.36 * math.sin(phase_tau * 2.0 + idx * 1.4)
             painter.setOpacity(pulse)
-            painter.drawPixmap(int(nx - 70), int(ny - 70), self._aura_sprite)
+            sprite = self._cyan_aura if idx % 2 == 0 else self._aura_sprite
+            painter.drawPixmap(int(nx - 70), int(ny - 70), sprite)
 
-        # Drifting molten-crimson sparks along outer gutters.
-        for sx, sy, speed, scale, offset in self._sparks:
+        # Drifting cyan & coral neural sparks along outer gutters.
+        for s_idx, (sx, sy, speed, scale, offset) in enumerate(self._sparks):
             py = ((sy - self._phase * speed * 10.0) % 1.0) * h
             px = (sx * w) + math.sin(phase_tau + offset) * 14.0
             if 110 < px < w - 110 and 95 < py < h - 95:
                 continue
-            painter.setOpacity(0.32 + 0.42 * (0.5 + 0.5 * math.sin(phase_tau * 2.0 + offset)))
+            painter.setOpacity(0.30 + 0.42 * (0.5 + 0.5 * math.sin(phase_tau * 2.0 + offset)))
             size = int(round(36 * scale))
-            painter.drawPixmap(QRectF(px - size / 2.0, py - size / 2.0, size, size), self._ember_sprite, QRectF(self._ember_sprite.rect()))
+            sprite = self._cyan_sprite if s_idx % 2 == 0 else self._ember_sprite
+            painter.drawPixmap(QRectF(px - size / 2.0, py - size / 2.0, size, size), sprite, QRectF(sprite.rect()))
 
         painter.setOpacity(1.0)
-        # Dual counter-flowing crimson perimeter conduits.
+        # Dual counter-flowing cyan (top) & coral (bottom) perimeter conduits.
         scan_x = self._phase * w
         rev_x = (1.0 - self._phase) * w
         beam_w = max(140.0, w * 0.24)
-        for y, cx in ((6.0, scan_x), (float(h - 7), rev_x)):
+        for y, cx, rgb in ((6.0, scan_x, (56, 189, 248)), (float(h - 7), rev_x, (245, 62, 88))):
             grad = QLinearGradient(cx - beam_w, y, cx + beam_w, y)
-            grad.setColorAt(0.0, QColor(200, 20, 42, 0))
-            grad.setColorAt(0.5, QColor(245, 42, 68, 210))
-            grad.setColorAt(1.0, QColor(200, 20, 42, 0))
+            grad.setColorAt(0.0, QColor(*rgb, 0))
+            grad.setColorAt(0.5, QColor(*rgb, 215))
+            grad.setColorAt(1.0, QColor(*rgb, 0))
             painter.setPen(QPen(QBrush(grad), 2.2))
             painter.drawLine(QPointF(max(6.0, cx - beam_w), y), QPointF(min(w - 6.0, cx + beam_w), y))
         painter.end()
@@ -2520,35 +2578,212 @@ class UltronIntroOverlay(QWidget):
 class SavedMemoryDialog(QDialog):
     """Browse saved games, load them into review, copy or export PGN."""
 
+    _CARD_SELECTED_STYLE = (
+        "QFrame { background:#15233D; border:1px solid #38BDF8; "
+        "border-left:4px solid #38BDF8; border-radius:9px; }"
+    )
+    _CARD_NORMAL_STYLE = (
+        "QFrame { background:#0D1424; border:1px solid #1E2E48; border-radius:9px; }"
+    )
+
     def __init__(self, window: "MainWindow"):
         super().__init__(window)
         self._window = window
         self._store: GameMemoryStore = window.game_memory
         self._records: list[dict] = []
+        self._parsed_meta: list[dict] = []
+        self._card_frames: list[QFrame] = []
         self.setWindowTitle("Neural Chess — Saved Memory")
-        self.resize(860, 560)
+        self.setObjectName("savedMemoryDialog")
+        self.resize(980, 620)
+        self.setStyleSheet("""
+            QDialog#savedMemoryDialog {
+                background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
+                    stop:0 #080D1A, stop:0.55 #0E172A, stop:1 #09101E);
+                border: 1px solid #26364F;
+                font-family: "Segoe UI";
+            }
+            QLabel#memoryTitle { color: #FFFFFF; font-size: 16pt; font-weight: 800; letter-spacing: 1px; }
+            QLabel#memorySub { color: #8FA3BF; font-size: 9.5pt; }
+            QLabel#pillCount {
+                background: #13223A; color: #38BDF8; border: 1px solid #26486E;
+                border-radius: 12px; padding: 4px 12px; font-size: 8.5pt; font-weight: 800;
+            }
+            QFrame#leftPane, QFrame#rightPane {
+                background: #0A101D; border: 1px solid #1E2E48; border-radius: 12px;
+            }
+            QFrame#summaryBar {
+                background: #101A2E; border: 1px solid #243857; border-radius: 9px;
+            }
+            QFrame#matchDocBox {
+                background: #070B14; border: 1px solid #1C2C46; border-radius: 9px;
+            }
+            QListWidget#memoryCardList {
+                background: transparent; border: 0; outline: 0;
+            }
+            QListWidget#memoryCardList::item {
+                background: transparent; border: 0; padding: 3px 0px;
+            }
+            QListWidget#memoryCardList::item:selected {
+                background: transparent;
+            }
+            QTextBrowser#memoryMovesView {
+                background: transparent; border: 0; color: #F1F5F9;
+            }
+            QScrollBar:vertical {
+                background: #090F1D; width: 8px; margin: 2px; border-radius: 4px;
+            }
+            QScrollBar::handle:vertical {
+                background: #223552; min-height: 24px; border-radius: 4px;
+            }
+            QScrollBar::handle:vertical:hover { background: #38BDF8; }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }
+            QDialog#savedMemoryDialog QPushButton {
+                background: #152035; color: #E2EAF6; border: 1px solid #2C3F5E;
+                border-radius: 8px; padding: 8px 14px; font-size: 9.5pt; font-weight: 700;
+            }
+            QDialog#savedMemoryDialog QPushButton:hover {
+                background: #1E2E4B; border-color: #38BDF8;
+            }
+            QDialog#savedMemoryDialog QPushButton:disabled {
+                color: #4D5E78; background: #0E1524; border-color: #1B273B;
+            }
+            QDialog#savedMemoryDialog QPushButton#primaryButton {
+                background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #B91C34, stop:1 #E11D48);
+                border-color: #F43F5E; color: #FFFFFF;
+            }
+            QDialog#savedMemoryDialog QPushButton#primaryButton:hover {
+                background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #CE223D, stop:1 #F43F5E);
+            }
+            QDialog#savedMemoryDialog QPushButton#dangerButton {
+                background: #3B1220; border-color: #9F243B; color: #FECDD3;
+            }
+            QDialog#savedMemoryDialog QPushButton#dangerButton:hover {
+                background: #52182C; border-color: #F43F5E;
+            }
+        """)
+
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(10)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(12)
+
+        hdr = QHBoxLayout()
+        tcol = QVBoxLayout()
+        tcol.setSpacing(2)
         title = QLabel("SAVED MEMORY")
-        title.setObjectName("sectionTitle")
-        layout.addWidget(title)
+        title.setObjectName("memoryTitle")
         hint = QLabel(
-            "Every finished game is archived here. Load any match to review or export/share its PGN."
+            "Every finished game is archived here. Load any match to review, copy, or share its PGN."
         )
-        hint.setObjectName("mutedText")
+        hint.setObjectName("memorySub")
         hint.setWordWrap(True)
-        layout.addWidget(hint)
+        tcol.addWidget(title)
+        tcol.addWidget(hint)
+        hdr.addLayout(tcol, 1)
+        self.count_pill = QLabel("0 ARCHIVED MATCHES")
+        self.count_pill.setObjectName("pillCount")
+        hdr.addWidget(self.count_pill, alignment=Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(hdr)
+
         body = QHBoxLayout()
+        body.setSpacing(14)
+
+        left_pane = QFrame()
+        left_pane.setObjectName("leftPane")
+        left_layout = QVBoxLayout(left_pane)
+        left_layout.setContentsMargins(10, 10, 10, 10)
+        left_layout.setSpacing(8)
+        left_hdr = QLabel("MATCH ARCHIVE")
+        left_hdr.setStyleSheet(
+            "color:#7D94B4; font-size:8pt; font-weight:800; letter-spacing:1.2px; padding:2px 4px;"
+        )
+        left_layout.addWidget(left_hdr)
         self.game_list = QListWidget()
-        self.game_list.setMinimumWidth(380)
-        self.pgn_view = QPlainTextEdit()
-        self.pgn_view.setReadOnly(True)
-        self.pgn_view.setFont(QFont("Consolas", 9))
-        body.addWidget(self.game_list, 5)
-        body.addWidget(self.pgn_view, 6)
+        self.game_list.setObjectName("memoryCardList")
+        self.game_list.setMinimumWidth(390)
+        self.game_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.game_list.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.game_list.setSpacing(2)
+        left_layout.addWidget(self.game_list, 1)
+        body.addWidget(left_pane, 5)
+
+        right_pane = QFrame()
+        right_pane.setObjectName("rightPane")
+        right_layout = QVBoxLayout(right_pane)
+        right_layout.setContentsMargins(12, 12, 12, 12)
+        right_layout.setSpacing(10)
+
+        summary_bar = QFrame()
+        summary_bar.setObjectName("summaryBar")
+        summary_layout = QHBoxLayout(summary_bar)
+        summary_layout.setContentsMargins(12, 8, 12, 8)
+        summary_layout.setSpacing(10)
+
+        def _make_summary_col(caption: str, color: str) -> QLabel:
+            col = QVBoxLayout()
+            col.setSpacing(1)
+            kl = QLabel(caption)
+            kl.setStyleSheet(
+                "color:#64748B; font-size:7.2pt; font-weight:800; letter-spacing:1px; border:0;"
+            )
+            vl = QLabel("—")
+            vl.setStyleSheet(f"color:{color}; font-size:8.6pt; font-weight:700; border:0;")
+            vl.setWordWrap(False)
+            col.addWidget(kl)
+            col.addWidget(vl)
+            summary_layout.addLayout(col, 1)
+            return vl
+
+        self.summary_white_value = _make_summary_col("WHITE", "#F8FAFC")
+        self.summary_black_value = _make_summary_col("BLACK", "#F8FAFC")
+        self.summary_result_value = _make_summary_col("RESULT", "#CBD5E1")
+        self.summary_time_value = _make_summary_col("TIME", "#38BDF8")
+        right_layout.addWidget(summary_bar)
+
+        doc_box = QFrame()
+        doc_box.setObjectName("matchDocBox")
+        doc_layout = QVBoxLayout(doc_box)
+        doc_layout.setContentsMargins(18, 14, 14, 12)
+        doc_layout.setSpacing(6)
+
+        self.event_heading_label = QLabel("No Saved Matches")
+        self.event_heading_label.setStyleSheet(
+            "color:#F8FAFC; font-size:14pt; font-weight:800; border:0; background:transparent;"
+        )
+        self.event_heading_label.setWordWrap(True)
+        doc_layout.addWidget(self.event_heading_label)
+
+        sub_hdr = QHBoxLayout()
+        self.site_subheading_label = QLabel("Site: —")
+        self.site_subheading_label.setStyleSheet(
+            "color:#7DD3FC; font-size:9pt; font-weight:600; border:0; background:transparent;"
+        )
+        self.date_subheading_label = QLabel("Date: —")
+        self.date_subheading_label.setStyleSheet(
+            "color:#94A3B8; font-size:9pt; font-weight:600; border:0; background:transparent;"
+        )
+        sub_hdr.addWidget(self.site_subheading_label)
+        sub_hdr.addStretch(1)
+        sub_hdr.addWidget(self.date_subheading_label)
+        doc_layout.addLayout(sub_hdr)
+
+        divider = QFrame()
+        divider.setFixedHeight(1)
+        divider.setStyleSheet("background:#1E2E48; border:0;")
+        doc_layout.addWidget(divider)
+
+        self.pgn_view = QTextBrowser()
+        self.pgn_view.setObjectName("memoryMovesView")
+        self.pgn_view.setOpenExternalLinks(False)
+        self.pgn_view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.pgn_view.setFont(QFont("Consolas", 10))
+        doc_layout.addWidget(self.pgn_view, 1)
+        right_layout.addWidget(doc_box, 1)
+        body.addWidget(right_pane, 6)
         layout.addLayout(body, 1)
+
         row = QHBoxLayout()
+        row.setSpacing(8)
         self.load_button = QPushButton("Load into Review")
         self.load_button.setObjectName("primaryButton")
         self.import_button = QPushButton("Import PGN…")
@@ -2561,9 +2796,10 @@ class SavedMemoryDialog(QDialog):
             self.load_button, self.import_button, self.copy_button,
             self.export_button, self.delete_button, self.close_button,
         ):
-            b.setFixedHeight(36)
+            b.setFixedHeight(38)
             row.addWidget(b)
         layout.addLayout(row)
+
         self.game_list.currentRowChanged.connect(self._on_row_changed)
         self.load_button.clicked.connect(self._load)
         self.import_button.clicked.connect(self._import)
@@ -2573,29 +2809,185 @@ class SavedMemoryDialog(QDialog):
         self.close_button.clicked.connect(self.accept)
         self._reload()
 
+    @staticmethod
+    def _result_badge_style(result: str) -> tuple[str, str, str, str, str]:
+        if result == "1-0":
+            return "1-0 · WHITE", "#0D2F24", "#10B981", "#D1FAE5", "1-0 (White Wins)"
+        if result == "0-1":
+            return "0-1 · BLACK", "#3D1322", "#F43F5E", "#FFE4E6", "0-1 (Black Wins)"
+        if result == "1/2-1/2":
+            return "½-½ · DRAW", "#33260C", "#F59E0B", "#FEF3C7", "½-½ (Draw)"
+        return result or "*", "#1E293B", "#475569", "#CBD5E1", result or "*"
+
+    @staticmethod
+    def _parse_record_meta(rec: dict) -> dict:
+        pgn_text = str(rec.get("pgn", ""))
+        headers: dict[str, str] = {}
+        turn_lines: list[tuple[int, str, str]] = []
+        game = chess.pgn.read_game(io.StringIO(pgn_text)) if pgn_text else None
+        if game is not None:
+            headers = dict(game.headers)
+            board = game.board()
+            sans: list[str] = []
+            for mv in game.mainline_moves():
+                sans.append(board.san(mv))
+                board.push(mv)
+            for idx in range(0, len(sans), 2):
+                w_san = sans[idx]
+                b_san = sans[idx + 1] if idx + 1 < len(sans) else ""
+                turn_lines.append((idx // 2 + 1, w_san, b_san))
+        analysis = rec.get("analysis")
+        analysed = isinstance(analysis, dict) and bool(analysis.get("scores"))
+        return {
+            "event": headers.get("Event") or "Neural Chess Match",
+            "site": headers.get("Site") or "Neural Chess Desktop",
+            "date": headers.get("Date") or str(rec.get("timestamp", "—")).split(" ")[0],
+            "time_control": headers.get("TimeControl") or "Untimed",
+            "white": str(rec.get("white") or headers.get("White") or "White"),
+            "black": str(rec.get("black") or headers.get("Black") or "Black"),
+            "result": str(rec.get("result") or headers.get("Result") or "*"),
+            "mode": str(rec.get("mode") or headers.get("Mode") or "Match"),
+            "plies": int(rec.get("moves", 0) or 0),
+            "timestamp": str(rec.get("timestamp", "")),
+            "analysed": analysed,
+            "turn_lines": turn_lines,
+        }
+
+    @staticmethod
+    def _shorten_player(name: str, max_len: int = 22) -> str:
+        return name if len(name) <= max_len else name[: max_len - 1].rstrip() + "…"
+
+    def _build_card_widget(self, meta: dict, selected: bool) -> QFrame:
+        card = QFrame()
+        card.setFixedHeight(74)
+        card.setStyleSheet(self._CARD_SELECTED_STYLE if selected else self._CARD_NORMAL_STYLE)
+        cl = QVBoxLayout(card)
+        cl.setContentsMargins(12, 9, 12, 9)
+        cl.setSpacing(6)
+
+        badge_text, rbg, rbd, rfg, _ = self._result_badge_style(meta["result"])
+        r1 = QHBoxLayout()
+        r1.setSpacing(8)
+        players_label = QLabel(
+            f"{self._shorten_player(meta['white'], 20)} vs {self._shorten_player(meta['black'], 20)}"
+        )
+        players_label.setStyleSheet(
+            "color:#F1F5F9; font-size:9.1pt; font-weight:700; border:0; background:transparent;"
+        )
+        res_badge = QLabel(badge_text)
+        res_badge.setStyleSheet(
+            f"background:{rbg}; color:{rfg}; border:1px solid {rbd}; border-radius:5px; "
+            "padding:2px 7px; font-size:7.4pt; font-weight:800;"
+        )
+        r1.addWidget(players_label, 1)
+        r1.addWidget(res_badge)
+
+        r2 = QHBoxLayout()
+        r2.setSpacing(8)
+        mode_badge = QLabel(meta["mode"] or "Match")
+        mode_badge.setStyleSheet(
+            "background:#17253B; color:#7DD3FC; border:1px solid #29466E; border-radius:4px; "
+            "padding:1px 6px; font-size:7.4pt; font-weight:700;"
+        )
+        short_ts = meta["timestamp"][:16] if meta["timestamp"] else ""
+        meta_text = f"{meta['time_control']}  ·  {meta['plies']} plies"
+        if short_ts:
+            meta_text += f"  ·  {short_ts}"
+        meta_label = QLabel(meta_text)
+        meta_label.setStyleSheet(
+            "color:#8BA0BC; font-size:7.9pt; border:0; background:transparent;"
+        )
+        ana_label = QLabel("⚡ Analysed" if meta["analysed"] else "Unanalysed")
+        ana_label.setStyleSheet(
+            f"color:{'#34D399' if meta['analysed'] else '#64748B'}; "
+            "font-size:7.7pt; font-weight:700; border:0; background:transparent;"
+        )
+        r2.addWidget(mode_badge)
+        r2.addWidget(meta_label, 1)
+        r2.addWidget(ana_label)
+
+        cl.addLayout(r1)
+        cl.addLayout(r2)
+        return card
+
+    @staticmethod
+    def _format_moves_html(turn_lines: list[tuple[int, str, str]]) -> str:
+        if not turn_lines:
+            return (
+                "<p style='color:#64748B; font-family:Segoe UI; font-size:10pt; margin:8px 0;'>"
+                "No moves recorded for this match.</p>"
+            )
+        rows = []
+        for idx, (num, w_san, b_san) in enumerate(turn_lines):
+            bg = "#0C1322" if idx % 2 == 0 else "transparent"
+            rows.append(
+                f"<tr style='background-color:{bg};'>"
+                f"<td style='color:#F04454; font-weight:700; padding:4px 10px 4px 8px; width:44px;'>{num}.</td>"
+                f"<td style='color:#F8FAFC; font-weight:600; padding:4px 16px 4px 4px; width:125px;'>{html.escape(w_san)}</td>"
+                f"<td style='color:#CBD5E1; font-weight:600; padding:4px 8px;'>{html.escape(b_san)}</td>"
+                "</tr>"
+            )
+        return (
+            "<table cellspacing='0' cellpadding='0' width='100%' "
+            "style='font-family:Consolas; font-size:10pt; border-collapse:collapse;'>"
+            + "".join(rows)
+            + "</table>"
+        )
+
     def _reload(self):
         self._records = self._store.list_games()
+        self._parsed_meta = [self._parse_record_meta(rec) for rec in self._records]
+        self._card_frames.clear()
         self.game_list.clear()
-        for rec in self._records:
-            self.game_list.addItem(
-                f"{rec.get('timestamp', '')}  ·  {rec.get('mode', '')}  ·  "
-                f"{rec.get('white', '')} vs {rec.get('black', '')}  ·  "
-                f"{rec.get('result', '*')}  ·  {rec.get('moves', 0)} plies"
-            )
+        count = len(self._records)
+        self.count_pill.setText(f"{count} ARCHIVED MATCH{'ES' if count != 1 else ''}")
+        for idx, meta in enumerate(self._parsed_meta):
+            item = QListWidgetItem(self.game_list)
+            item.setSizeHint(QSize(0, 82))
+            card = self._build_card_widget(meta, selected=(idx == 0))
+            self._card_frames.append(card)
+            self.game_list.setItemWidget(item, card)
         if self._records:
             self.game_list.setCurrentRow(0)
         else:
-            self.pgn_view.setPlainText("No saved games yet. Finish a match and it will appear here.")
+            self.event_heading_label.setText("No Saved Matches")
+            self.site_subheading_label.setText("Site: —")
+            self.date_subheading_label.setText("Date: —")
+            self.summary_white_value.setText("—")
+            self.summary_black_value.setText("—")
+            self.summary_result_value.setText("—")
+            self.summary_result_value.setStyleSheet(
+                "color:#CBD5E1; font-size:8.6pt; font-weight:700; border:0;"
+            )
+            self.summary_time_value.setText("—")
+            self.pgn_view.setHtml(
+                "<p style='color:#64748B; font-family:Segoe UI; font-size:10pt; margin:10px 0;'>"
+                "No saved games yet. Finish a match or import a PGN file and it will appear here.</p>"
+            )
         self._on_row_changed(self.game_list.currentRow())
 
     def _current(self) -> dict | None:
         row = self.game_list.currentRow()
         return self._records[row] if 0 <= row < len(self._records) else None
 
-    def _on_row_changed(self, _row: int):
+    def _on_row_changed(self, row: int):
+        for idx, card in enumerate(self._card_frames):
+            card.setStyleSheet(self._CARD_SELECTED_STYLE if idx == row else self._CARD_NORMAL_STYLE)
         rec = self._current()
-        if rec is not None:
-            self.pgn_view.setPlainText(str(rec.get("pgn", "")))
+        if rec is not None and 0 <= row < len(self._parsed_meta):
+            meta = self._parsed_meta[row]
+            _, _, rbd, _, res_long = self._result_badge_style(meta["result"])
+            self.summary_white_value.setText(self._shorten_player(meta["white"], 22))
+            self.summary_black_value.setText(self._shorten_player(meta["black"], 22))
+            self.summary_result_value.setText(res_long)
+            self.summary_result_value.setStyleSheet(
+                f"color:{rbd}; font-size:8.6pt; font-weight:700; border:0;"
+            )
+            self.summary_time_value.setText(meta["time_control"])
+            self.event_heading_label.setText(meta["event"])
+            self.site_subheading_label.setText(f"Site: {meta['site']}")
+            self.date_subheading_label.setText(f"Date: {meta['date']}")
+            self.pgn_view.setHtml(self._format_moves_html(meta["turn_lines"]))
         for b in (self.load_button, self.copy_button, self.export_button, self.delete_button):
             b.setEnabled(rec is not None)
 
@@ -2716,6 +3108,7 @@ class MainWindow(QMainWindow):
         self._thought_stage = 0
         self._ai_move_started_at = 0.0
         self._last_human_move_note: str | None = None
+        self._last_speaking_ai_color: chess.Color | None = None
         self._recent_ultron_comments = deque(maxlen=8)
         self._welcome_pending = False
         self._refresh_rate_hz = normalize_refresh_rate(None)
@@ -2849,9 +3242,12 @@ class MainWindow(QMainWindow):
         self.board_only_ultron_panel = QWidget()
         self.board_only_ultron_panel.setFixedWidth(250)
         ultron_side_layout = QVBoxLayout(self.board_only_ultron_panel)
-        ultron_side_layout.setContentsMargins(6, 0, 6, 0)
-        ultron_side_layout.setSpacing(8)
+        ultron_side_layout.setContentsMargins(4, 0, 4, 0)
+        ultron_side_layout.setSpacing(6)
         ultron_side_layout.addStretch(1)
+
+        # Human-vs-AI single avatar + bubble (keep board_comment_bubble directly parented
+        # to board_only_ultron_panel for existing contracts).
         self.board_comment_bubble = BoardCommentBubble(self.board_only_ultron_panel)
         ultron_side_layout.addWidget(self.board_comment_bubble)
         self.board_only_ultron_avatar = QFrame()
@@ -2872,12 +3268,72 @@ class MainWindow(QMainWindow):
             ))
         avatar_layout.addWidget(avatar_img)
         ultron_side_layout.addWidget(self.board_only_ultron_avatar, alignment=Qt.AlignmentFlag.AlignHCenter)
-        avatar_caption = QLabel("NEURAL CHESS")
-        avatar_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        avatar_caption.setStyleSheet(
+        self.board_only_avatar_caption = QLabel("NEURAL CHESS")
+        self.board_only_avatar_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.board_only_avatar_caption.setStyleSheet(
             "color:#F04454; font-size:10pt; font-weight:900; letter-spacing:2px; border:0;"
         )
-        ultron_side_layout.addWidget(avatar_caption)
+        ultron_side_layout.addWidget(self.board_only_avatar_caption)
+
+        # AI-vs-AI vertically centered dual icons with opposing speech bubbles.
+        self.board_black_ai_bubble = BoardCommentBubble(
+            self.board_only_ultron_panel,
+            tail_down=True,
+            border_color="#38BDF8",
+            fixed_height=92,
+            retain_space=False,
+        )
+        ultron_side_layout.addWidget(self.board_black_ai_bubble)
+
+        def _make_dual_ai_box(caption: str, border_hex: str, text_hex: str) -> tuple[QWidget, QLabel]:
+            box = QWidget()
+            bl = QVBoxLayout(box)
+            bl.setContentsMargins(0, 0, 0, 0)
+            bl.setSpacing(3)
+            frame = QFrame()
+            frame.setFixedSize(112, 112)
+            frame.setStyleSheet(
+                f"QFrame {{ background:#0B1222; border:2px solid {border_hex}; border-radius:14px; }}"
+            )
+            fl = QVBoxLayout(frame)
+            fl.setContentsMargins(6, 6, 6, 6)
+            img = QLabel()
+            img.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            img.setStyleSheet("border:0; background:transparent;")
+            if not avatar_pix.isNull():
+                img.setPixmap(avatar_pix.scaled(
+                    96, 96, Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                ))
+            fl.addWidget(img)
+            lbl = QLabel(caption)
+            lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            lbl.setStyleSheet(
+                f"color:{text_hex}; font-size:8.3pt; font-weight:900; letter-spacing:1.4px; border:0;"
+            )
+            bl.addWidget(frame, alignment=Qt.AlignmentFlag.AlignHCenter)
+            bl.addWidget(lbl)
+            return box, lbl
+
+        self.board_black_ai_box, self.board_black_ai_label = _make_dual_ai_box(
+            f"BLACK AI · L{self.ai_levels[chess.BLACK]}", "#38BDF8", "#7DD3FC"
+        )
+        self.board_ai_spacer = QWidget()
+        self.board_ai_spacer.setFixedHeight(10)
+        self.board_white_ai_box, self.board_white_ai_label = _make_dual_ai_box(
+            f"WHITE AI · L{self.ai_levels[chess.WHITE]}", "#F04454", "#FDA4AF"
+        )
+        self.board_white_ai_bubble = BoardCommentBubble(
+            self.board_only_ultron_panel,
+            tail_down=False,
+            border_color="#F04454",
+            fixed_height=92,
+            retain_space=False,
+        )
+        ultron_side_layout.addWidget(self.board_black_ai_box)
+        ultron_side_layout.addWidget(self.board_ai_spacer)
+        ultron_side_layout.addWidget(self.board_white_ai_box)
+        ultron_side_layout.addWidget(self.board_white_ai_bubble)
         ultron_side_layout.addStretch(1)
         self.board_only_ultron_panel.setVisible(False)
         board_area.addWidget(self.board_only_left_spacer, 0)
@@ -2926,6 +3382,20 @@ class MainWindow(QMainWindow):
         self.player_label = QLabel("You are playing White")
         self.player_label.setObjectName("mutedText")
         side_layout.addWidget(self.player_label)
+        self.ai_speaker_strip = QWidget()
+        speaker_strip_layout = QHBoxLayout(self.ai_speaker_strip)
+        speaker_strip_layout.setContentsMargins(0, 2, 0, 2)
+        speaker_strip_layout.setSpacing(8)
+        self.white_ai_speaker_pill = QLabel(f"⚪  WHITE AI · L{self.ai_levels[chess.WHITE]}")
+        self.white_ai_speaker_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.white_ai_speaker_pill.setFixedHeight(28)
+        self.black_ai_speaker_pill = QLabel(f"⚫  BLACK AI · L{self.ai_levels[chess.BLACK]}")
+        self.black_ai_speaker_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.black_ai_speaker_pill.setFixedHeight(28)
+        speaker_strip_layout.addWidget(self.white_ai_speaker_pill, 1)
+        speaker_strip_layout.addWidget(self.black_ai_speaker_pill, 1)
+        self.ai_speaker_strip.setVisible(False)
+        side_layout.addWidget(self.ai_speaker_strip)
         self.analysis_label = UltronCommentBanner("AWAITING COMMAND. INITIALIZE A MATCH TO BEGIN.")
         side_layout.addWidget(self.analysis_label)
         self.analysis_label.comment_changed.connect(self._on_ultron_comment)
@@ -3017,9 +3487,17 @@ class MainWindow(QMainWindow):
         top_layout.setSpacing(8)
         top_header = QHBoxLayout()
         top_header.setSpacing(8)
-        self.close_analysis_button = QPushButton("←")
+        self.close_analysis_button = QPushButton("")
         self.close_analysis_button.setObjectName("compactButton")
-        self.close_analysis_button.setFixedSize(36, 30)
+        self.close_analysis_button.setIcon(_make_back_arrow_icon(18))
+        self.close_analysis_button.setIconSize(QSize(18, 18))
+        self.close_analysis_button.setFixedSize(38, 30)
+        self.close_analysis_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.close_analysis_button.setStyleSheet(
+            "QPushButton#compactButton { padding: 0px; border-radius: 8px; "
+            "background: #182234; border: 1px solid #3B4E6B; } "
+            "QPushButton#compactButton:hover { background: #24334D; border-color: #38BDF8; }"
+        )
         self.close_analysis_button.setToolTip("Close analysis and return to game controls")
         self.close_analysis_button.clicked.connect(self._close_analysis_box)
         top_title = QLabel("ANALYSIS · TOP 3 MOVES")
@@ -3138,6 +3616,7 @@ class MainWindow(QMainWindow):
         self.update_clock_display()
         self.refresh_board()
         self.update_status()
+        self._sync_ai_speaker_ui()
 
         if not self.bot.has_trained_model:
             self._set_engine_status("POLICY CHECKPOINT NOT FOUND", ready=False)
@@ -3162,10 +3641,78 @@ class MainWindow(QMainWindow):
         self.refresh_board()
 
     # ------------------------------------------------------------------
-    # Board-Only comment bubble (right of board, above Ultron banner)
+    # Board-Only comment bubble(s) & AI-vs-AI speaking indicator
     # ------------------------------------------------------------------
+    def _sync_ai_speaker_ui(self):
+        is_ai = self.mode == "ai_vs_ai"
+        w_lvl = self.ai_levels.get(chess.WHITE, self.level)
+        b_lvl = self.ai_levels.get(chess.BLACK, self.level)
+
+        self.board_black_ai_label.setText(f"BLACK AI · L{b_lvl}")
+        self.board_white_ai_label.setText(f"WHITE AI · L{w_lvl}")
+
+        # Toggle normal-mode player label vs speaking-AI pill strip
+        self.player_label.setVisible(not is_ai)
+        self.ai_speaker_strip.setVisible(is_ai)
+
+        # Toggle Board-Only single avatar vs dual AI avatars
+        self.board_only_ultron_avatar.setVisible(not is_ai)
+        self.board_only_avatar_caption.setVisible(not is_ai)
+        self.board_black_ai_box.setVisible(is_ai)
+        self.board_ai_spacer.setVisible(is_ai)
+        self.board_white_ai_box.setVisible(is_ai)
+
+        # Keep hidden AI bubbles taking 92px ONLY in AI-vs-AI mode so icons stay
+        # vertically locked dead-center when bubbles pop in/out, and 0px in Human mode.
+        for bubble in (self.board_black_ai_bubble, self.board_white_ai_bubble):
+            sp = bubble.sizePolicy()
+            if sp.retainSizeWhenHidden() != is_ai:
+                sp.setRetainSizeWhenHidden(is_ai)
+                bubble.setSizePolicy(sp)
+            if not is_ai:
+                bubble.hide_now()
+        if is_ai:
+            self.board_comment_bubble.hide_now()
+
+        dim_style = (
+            "background:#0B111E; color:#64748B; border:1px solid #243248; "
+            "border-radius:7px; font-size:8.2pt; font-weight:700;"
+        )
+        neutral_style = (
+            "background:#0F1829; color:#CBD5E1; border:1px solid #293B56; "
+            "border-radius:7px; font-size:8.2pt; font-weight:700;"
+        )
+        if self._last_speaking_ai_color == chess.WHITE:
+            self.white_ai_speaker_pill.setText(f"⚪  WHITE AI · L{w_lvl}   ◉ SPEAKING")
+            self.white_ai_speaker_pill.setStyleSheet(
+                "background:#2A1220; color:#FFE4E6; border:1.5px solid #F04454; "
+                "border-radius:7px; font-size:8.2pt; font-weight:800;"
+            )
+            self.black_ai_speaker_pill.setText(f"⚫  BLACK AI · L{b_lvl}")
+            self.black_ai_speaker_pill.setStyleSheet(dim_style)
+        elif self._last_speaking_ai_color == chess.BLACK:
+            self.black_ai_speaker_pill.setText(f"⚫  BLACK AI · L{b_lvl}   ◉ SPEAKING")
+            self.black_ai_speaker_pill.setStyleSheet(
+                "background:#132844; color:#E0F2FE; border:1.5px solid #38BDF8; "
+                "border-radius:7px; font-size:8.2pt; font-weight:800;"
+            )
+            self.white_ai_speaker_pill.setText(f"⚪  WHITE AI · L{w_lvl}")
+            self.white_ai_speaker_pill.setStyleSheet(dim_style)
+        else:
+            self.white_ai_speaker_pill.setText(f"⚪  WHITE AI · L{w_lvl}")
+            self.white_ai_speaker_pill.setStyleSheet(neutral_style)
+            self.black_ai_speaker_pill.setText(f"⚫  BLACK AI · L{b_lvl}")
+            self.black_ai_speaker_pill.setStyleSheet(neutral_style)
+
     def _on_ultron_comment(self, text: str):
-        if self.board_only_mode:
+        if not self.board_only_mode:
+            return
+        if self.mode == "ai_vs_ai":
+            if self._last_speaking_ai_color == chess.BLACK:
+                self.board_black_ai_bubble.show_comment(text)
+            else:
+                self.board_white_ai_bubble.show_comment(text)
+        else:
             self.board_comment_bubble.show_comment(text)
 
     # ------------------------------------------------------------------
@@ -3514,11 +4061,14 @@ class MainWindow(QMainWindow):
         self.board_only_button.setText("❐  Show Panels" if self.board_only_mode else "⛶  Board Only")
         self.board_only_left_spacer.setVisible(self.board_only_mode)
         self.board_only_ultron_panel.setVisible(self.board_only_mode)
+        self._sync_ai_speaker_ui()
         if self.board_only_mode:
             if self.analysis_label.text():
-                self.board_comment_bubble.show_comment(self.analysis_label.text())
+                self._on_ultron_comment(self.analysis_label.text())
         else:
             self.board_comment_bubble.hide_now()
+            self.board_black_ai_bubble.hide_now()
+            self.board_white_ai_bubble.hide_now()
         QTimer.singleShot(0, self._align_evaluation_graph)
 
     def _play_post_move_sound(self):
@@ -3644,6 +4194,7 @@ class MainWindow(QMainWindow):
             )
             self.forfeit_button.setText("Forfeit")
             self.forfeit_button.setToolTip("Resign this match; Neural Chess wins")
+        self._sync_ai_speaker_ui()
 
     def _animate_engine_dot(self):
         """Pulse the antagonist engine indicator in red tones."""
@@ -4485,7 +5036,10 @@ class MainWindow(QMainWindow):
         self.update_clock_display()
         self.refresh_board()
         self.update_status()
+        self._sync_ai_speaker_ui()
         self._welcome_pending = self.mode == "human"
+        self._last_speaking_ai_color = None
+        self._sync_ai_speaker_ui()
         self.analysis_label.setText(
             "DUAL ENGINE SIMULATION INITIALIZED. OBSERVING OPTIMAL COMBAT."
             if self.mode == "ai_vs_ai" else
@@ -4698,6 +5252,9 @@ class MainWindow(QMainWindow):
         else:
             remaining_text = "untimed"
         actor = "Neural Chess" if self.mode == "human" else f"{side_name} AI"
+        if self.mode == "ai_vs_ai":
+            self._last_speaking_ai_color = mover
+            self._sync_ai_speaker_ui()
         self.analysis_label.setText(self._ultron_move_message(before, move, actor))
         self._last_human_move_note = None
         if self.mode == "human" and self.board.turn == self.human_color and self.premove is not None:
@@ -4809,6 +5366,9 @@ class MainWindow(QMainWindow):
         elif "you lost" in title_lower or "defeat" in status_text.lower():
             self.analysis_label.setText("VICTORY CONFIRMED. ORGANIC OPPONENT ELIMINATED AS PROJECTED.")
         elif self.mode == "ai_vs_ai" and "wins" in title_lower:
+            if self.actual_winner in (chess.WHITE, chess.BLACK):
+                self._last_speaking_ai_color = self.actual_winner
+                self._sync_ai_speaker_ui()
             self.analysis_label.setText(f"SIMULATION TERMINATED. {title.upper()} ARCHIVED.")
         else:
             self.analysis_label.setText("STALEMATE REGISTERED. ZERO DOMINANCE ACHIEVED.")
@@ -5112,6 +5672,7 @@ class MainWindow(QMainWindow):
             )
         else:
             self.player_label.setText(f"You are playing {your_side}")
+        self._sync_ai_speaker_ui()
         self.undo_button.setEnabled(bool(self.board.move_stack) and not self._clock_expired)
         self.forfeit_button.setEnabled(self.game_active and not self.game_is_finished())
 
