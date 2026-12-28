@@ -117,6 +117,10 @@ _PSTS = {
 }
 
 _PASSED_BONUS = (0, 8, 15, 28, 50, 85, 135, 0)
+_W_HOME_MINORS = chess.BB_B1 | chess.BB_G1 | chess.BB_C1 | chess.BB_F1
+_B_HOME_MINORS = chess.BB_B8 | chess.BB_G8 | chess.BB_C8 | chess.BB_F8
+_W_QUEEN_HOME_RANKS = chess.BB_RANK_1 | chess.BB_RANK_2
+_B_QUEEN_HOME_RANKS = chess.BB_RANK_8 | chess.BB_RANK_7
 
 # Precompute passed-pawn masks per color & square.
 _ADJ_FILE_MASKS = tuple(
@@ -199,6 +203,28 @@ def evaluate_position(board: chess.Board) -> float:
     # Pawn structure (doubled, isolated, passed) & rook open/semi-open files
     w_pawns = board.pieces_mask(chess.PAWN, chess.WHITE)
     b_pawns = board.pieces_mask(chess.PAWN, chess.BLACK)
+
+    # Connected pawn chains & pawn attacks threatening minor/major pieces (O(1) bitboards)
+    w_pawn_attacks = ((w_pawns & ~chess.BB_FILE_A) << 7) | ((w_pawns & ~chess.BB_FILE_H) << 9)
+    b_pawn_attacks = ((b_pawns & ~chess.BB_FILE_A) >> 9) | ((b_pawns & ~chess.BB_FILE_H) >> 7)
+    score += 6.0 * (chess.popcount(w_pawns & w_pawn_attacks) - chess.popcount(b_pawns & b_pawn_attacks))
+    w_non_kp = board.occupied_co[chess.WHITE] & ~w_pawns & ~(chess.BB_SQUARES[w_king] if w_king is not None else 0)
+    b_non_kp = board.occupied_co[chess.BLACK] & ~b_pawns & ~(chess.BB_SQUARES[b_king] if b_king is not None else 0)
+    score -= 26.0 * chess.popcount(w_non_kp & b_pawn_attacks)
+    score += 26.0 * chess.popcount(b_non_kp & w_pawn_attacks)
+
+    # Opening development & premature queen exposure discipline
+    if mg_weight > 0.20:
+        w_minors = board.pieces_mask(chess.KNIGHT, chess.WHITE) | board.pieces_mask(chess.BISHOP, chess.WHITE)
+        b_minors = board.pieces_mask(chess.KNIGHT, chess.BLACK) | board.pieces_mask(chess.BISHOP, chess.BLACK)
+        w_undev = chess.popcount(w_minors & _W_HOME_MINORS)
+        b_undev = chess.popcount(b_minors & _B_HOME_MINORS)
+        score -= 9.0 * mg_weight * w_undev
+        score += 9.0 * mg_weight * b_undev
+        if w_undev >= 2 and (board.pieces_mask(chess.QUEEN, chess.WHITE) & ~_W_QUEEN_HOME_RANKS):
+            score -= 16.0 * mg_weight
+        if b_undev >= 2 and (board.pieces_mask(chess.QUEEN, chess.BLACK) & ~_B_QUEEN_HOME_RANKS):
+            score += 16.0 * mg_weight
 
     for f in range(8):
         f_mask = chess.BB_FILES[f]

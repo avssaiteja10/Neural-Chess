@@ -17,13 +17,13 @@ TIME_CONTROL_PRESETS: dict[str, tuple[int, int]] = {
 }
 
 _LEVEL_THINK_CAPS = {
-    1: 0.35, 2: 0.55, 3: 0.80, 4: 1.20, 5: 2.20,
-    6: 3.20, 7: 4.50, 8: 6.00, 9: 8.00, 10: 10.00,
+    1: 0.30, 2: 0.45, 3: 0.70, 4: 1.05, 5: 1.60,
+    6: 2.50, 7: 3.80, 8: 5.50, 9: 7.50, 10: 10.00,
 }
 
 _SELF_PLAY_THINK_CAPS = {
-    1: 0.80, 2: 1.40, 3: 2.20, 4: 3.20, 5: 5.00,
-    6: 6.50, 7: 8.50, 8: 11.00, 9: 14.00, 10: 16.00,
+    1: 0.40, 2: 0.60, 3: 0.90, 4: 1.35, 5: 2.00,
+    6: 3.10, 7: 4.60, 8: 6.60, 9: 9.00, 10: 14.00,
 }
 
 
@@ -101,17 +101,21 @@ def ai_think_budget(
     if remaining <= 0.02:
         return max(0.001, remaining)
 
-    moves_to_go = _moves_to_go(move_number, endgame)
+    moves_to_go = _moves_to_go(move_number, endgame) + (
+        8 if float(increment_seconds) <= 0.0 else 0
+    )
     increment_credit = min(20.0, max(0.0, float(increment_seconds))) * 0.60
     average_allocation = remaining / moves_to_go + increment_credit
 
     # Self-play is deliberately more thoughtful than a casual human-vs-AI game,
     # but both modes use the same clock-aware allocation discipline.
     mode_share = 0.70 if self_play else 0.56
-    level_factor = 0.80 + 0.02 * (level - 1)  # 0.80 .. 0.98
+    level_factor = 0.36 + 0.07 * (level - 1)  # 0.36 at L1, 0.64 at L5, 0.99 at L10
     target = average_allocation * mode_share * level_factor * complexity
 
-    reserve_fraction = 0.16 if self_play else 0.21
+    reserve_fraction = 0.24 if (float(increment_seconds) <= 0.0 and remaining < 15.0) else (
+        0.16 if self_play else 0.21
+    )
     reserve = max(0.20, remaining * reserve_fraction)
     spendable = max(0.01, remaining - reserve)
     budget = min(cap, target, spendable)

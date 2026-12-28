@@ -1522,7 +1522,8 @@ class ChessBoardWidget(QWidget):
                     allowed_color = self.interaction_color if self.allow_premove else self.board.turn
                     if self.interaction_enabled and piece is not None and piece.color == allowed_color:
                         self._dragging = True
-                        self.square_clicked.emit(self._pressed_square)
+                        if self._pressed_square != self.selected_square:
+                            self.square_clicked.emit(self._pressed_square)
                         self._drag_position = event.position()
                         self._drag_target_position = event.position()
                         self._drag_hover_square = self._square_from_position(event.position())
@@ -1602,6 +1603,7 @@ class MoveHistoryRow(QWidget):
         is_last_row: bool = False,
         white_classification: dict | None = None,
         black_classification: dict | None = None,
+        compact: bool = False,
     ):
         super().__init__(parent)
         self.setObjectName("moveHistoryRow")
@@ -1615,7 +1617,7 @@ class MoveHistoryRow(QWidget):
         number.setStyleSheet("color:#F04454; font-weight:800; font-size:10pt;")
 
         def move_display_text(san: str, meta: dict | None) -> str:
-            if not meta or meta.get("think_seconds") is None:
+            if compact or not meta or meta.get("think_seconds") is None:
                 return san
             elapsed = f"{float(meta['think_seconds']):.1f}s"
             if meta.get("clock_enabled"):
@@ -1701,14 +1703,16 @@ class BotWorker(QThread):
     move_found = Signal(int, object, float)
     error_found = Signal(int, str)
 
-    def __init__(self, bot, board, level, game_id, think_time_seconds: float, *, self_play=False):
+    def __init__(self, bot, board, level, game_id, think_time_seconds: float, *, self_play=False, clock_enabled=False):
         super().__init__()
         self.bot = bot
         self.board_copy = board
         self.level = level
         self.game_id = game_id
-        self.think_time_seconds = max(0.05, float(think_time_seconds))
         self.self_play = bool(self_play)
+        self.clock_enabled = bool(clock_enabled)
+        floor_s = 0.015 if self.clock_enabled else 0.05
+        self.think_time_seconds = max(floor_s, float(think_time_seconds))
         self._cancelled = threading.Event()
 
     def cancel(self):
@@ -1729,12 +1733,14 @@ class BotWorker(QThread):
             if self._cancelled.is_set():
                 return
             search_elapsed = max(0.0, time.monotonic() - search_started)
-            # A small minimum ponder makes the thinking state visible and gives
-            # premoves a usable window. Self-play receives a level-scaled pause.
-            minimum_ponder = (
-                0.45 + 0.22 * int(self.level)
-                if self.self_play else 0.22
-            )
+            # Avoid draining live chess clocks with artificial visual sleeps.
+            if self.clock_enabled:
+                minimum_ponder = 0.0 if self.self_play else min(0.08, self.think_time_seconds * 0.15)
+            else:
+                minimum_ponder = (
+                    0.35 + 0.12 * int(self.level)
+                    if self.self_play else 0.18
+                )
             minimum_ponder = min(self.think_time_seconds, minimum_ponder)
             remaining_ponder = minimum_ponder - (time.monotonic() - search_started)
             if remaining_ponder > 0:
@@ -3113,6 +3119,7 @@ class MainWindow(QMainWindow):
         self.game_active = False
         self.selected_square: int | None = None
         self.premoves: list[chess.Move] = []
+        self._premove_auto_selected = False
         self.sounds = ChessSoundEffects(self)
         self.board_only_mode = False
         self._intro_overlay: UltronIntroOverlay | None = None
@@ -3289,7 +3296,7 @@ class MainWindow(QMainWindow):
         self.board_only_left_spacer.setVisible(False)
         left_side_layout = QVBoxLayout(self.board_only_left_spacer)
         left_side_layout.setContentsMargins(8, 0, 8, 0)
-        left_side_layout.setSpacing(0)
+        left_side_layout.setSpacing(8)
         left_side_layout.addStretch(1)
         self.board_only_clock_card = QFrame(self.board_only_left_spacer)
         self.board_only_clock_card.setObjectName("boardOnlyClockCard")
@@ -3337,6 +3344,21 @@ class MainWindow(QMainWindow):
         boc_layout.addWidget(self.board_only_bottom_clock_box)
         self.board_only_clock_card.setVisible(False)
         left_side_layout.addWidget(self.board_only_clock_card)
+        self.board_only_claim_draw_button = QPushButton("Claim Draw")
+        self.board_only_claim_draw_button.setObjectName("warmButton")
+        self.board_only_claim_draw_button.setFixedHeight(36)
+        self.board_only_claim_draw_button.setEnabled(False)
+        self.board_only_claim_draw_button.setToolTip("Claim a valid repetition or 50-move draw")
+        self.board_only_claim_draw_button.clicked.connect(self.claim_draw)
+        self.board_only_claim_draw_button.setVisible(False)
+        self.board_only_forfeit_button = QPushButton("Forfeit")
+        self.board_only_forfeit_button.setObjectName("dangerButton")
+        self.board_only_forfeit_button.setFixedHeight(36)
+        self.board_only_forfeit_button.setToolTip("Resign this match; Neural Chess wins")
+        self.board_only_forfeit_button.clicked.connect(self.forfeit_game)
+        self.board_only_forfeit_button.setVisible(False)
+        left_side_layout.addWidget(self.board_only_claim_draw_button)
+        left_side_layout.addWidget(self.board_only_forfeit_button)
         left_side_layout.addStretch(1)
         self.board_right_balance_spacer = QWidget()
         self.board_right_balance_spacer.setVisible(False)
@@ -3375,6 +3397,10 @@ class MainWindow(QMainWindow):
             "color:#F04454; font-size:10pt; font-weight:900; letter-spacing:2px; border:0;"
         )
         ultron_side_layout.addWidget(self.board_only_avatar_caption)
+        # Matches the 112px speech bubble above so the human avatar stays dead-center vertically.
+        self.board_human_bottom_balance = QWidget()
+        self.board_human_bottom_balance.setFixedHeight(112)
+        ultron_side_layout.addWidget(self.board_human_bottom_balance)
 
         # AI-vs-AI vertically centered dual icons with opposing speech bubbles.
         self.board_black_ai_bubble = BoardCommentBubble(
@@ -3435,6 +3461,74 @@ class MainWindow(QMainWindow):
         ultron_side_layout.addWidget(self.board_ai_spacer)
         ultron_side_layout.addWidget(self.board_white_ai_box)
         ultron_side_layout.addWidget(self.board_white_ai_bubble)
+
+        # Full-Board post-game review panel: Type of Move + Move History, vertically centered.
+        self.board_only_review_container = QWidget(self.board_only_ultron_panel)
+        bo_rev_layout = QVBoxLayout(self.board_only_review_container)
+        bo_rev_layout.setContentsMargins(2, 0, 2, 0)
+        bo_rev_layout.setSpacing(8)
+        self.board_only_move_type_card = QFrame()
+        self.board_only_move_type_card.setMinimumHeight(58)
+        self.board_only_move_type_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.board_only_move_type_card.setStyleSheet(
+            "QFrame { background:#0E1626; border:1px solid #263854; border-radius:9px; }"
+        )
+        bo_mc_layout = QHBoxLayout(self.board_only_move_type_card)
+        bo_mc_layout.setContentsMargins(10, 8, 10, 8)
+        bo_mc_layout.setSpacing(10)
+        self.bo_move_class_icon_label = QLabel()
+        self.bo_move_class_icon_label.setFixedSize(28, 28)
+        self.bo_move_class_icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.bo_move_class_icon_label.setStyleSheet("border:0; background:transparent;")
+        self.bo_move_class_icon_label.setVisible(False)
+        bo_mc_text = QVBoxLayout()
+        bo_mc_text.setSpacing(2)
+        self.bo_move_class_title_label = QLabel("Starting Position")
+        self.bo_move_class_title_label.setMinimumHeight(20)
+        self.bo_move_class_title_label.setStyleSheet(
+            "font-size:10pt; font-weight:800; color:#E2E8F0; border:0; background:transparent;"
+        )
+        self.bo_move_class_reason_label = QLabel("Use → or click a move below")
+        self.bo_move_class_reason_label.setMinimumHeight(18)
+        self.bo_move_class_reason_label.setWordWrap(True)
+        self.bo_move_class_reason_label.setStyleSheet(
+            "font-size:8.2pt; color:#9FB2CC; border:0; background:transparent;"
+        )
+        bo_mc_text.addWidget(self.bo_move_class_title_label)
+        bo_mc_text.addWidget(self.bo_move_class_reason_label)
+        bo_mc_layout.addWidget(self.bo_move_class_icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        bo_mc_layout.addLayout(bo_mc_text, 1)
+        bo_rev_layout.addWidget(self.board_only_move_type_card)
+
+        bo_hist_hdr = QHBoxLayout()
+        bo_hist_title = QLabel("MOVE HISTORY")
+        bo_hist_title.setObjectName("sectionTitle")
+        self.board_only_move_count_label = QLabel("0 turns")
+        self.board_only_move_count_label.setObjectName("mutedText")
+        bo_hist_hdr.addWidget(bo_hist_title)
+        bo_hist_hdr.addStretch(1)
+        bo_hist_hdr.addWidget(self.board_only_move_count_label)
+        bo_rev_layout.addLayout(bo_hist_hdr)
+
+        self.board_only_history_panel = QFrame()
+        self.board_only_history_panel.setObjectName("historyPanel")
+        self.board_only_history_panel.setMinimumHeight(240)
+        self.board_only_history_panel.setMaximumHeight(480)
+        self.board_only_history_panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        bo_hist_layout = QVBoxLayout(self.board_only_history_panel)
+        bo_hist_layout.setContentsMargins(8, 8, 8, 8)
+        bo_hist_layout.setSpacing(0)
+        self.board_only_history_list = QListWidget()
+        self.board_only_history_list.setObjectName("moveHistory")
+        self.board_only_history_list.setSelectionMode(QListWidget.SelectionMode.NoSelection)
+        self.board_only_history_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.board_only_history_list.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.board_only_history_list.setSpacing(0)
+        self.board_only_history_list.setMinimumHeight(300)
+        bo_hist_layout.addWidget(self.board_only_history_list)
+        bo_rev_layout.addWidget(self.board_only_history_panel)
+        self.board_only_review_container.setVisible(False)
+        ultron_side_layout.addWidget(self.board_only_review_container)
         ultron_side_layout.addStretch(1)
         self.board_only_ultron_panel.setVisible(False)
         board_area.addWidget(self.board_only_left_spacer, 0)
@@ -3681,17 +3775,9 @@ class MainWindow(QMainWindow):
         history_header = QHBoxLayout()
         history_title = QLabel("MOVE HISTORY")
         history_title.setObjectName("sectionTitle")
-        self.start_pos_button = QPushButton("⏮ 0. Start")
-        self.start_pos_button.setObjectName("compactButton")
-        self.start_pos_button.setFixedHeight(28)
-        self.start_pos_button.setMinimumWidth(88)
-        self.start_pos_button.setEnabled(False)
-        self.start_pos_button.setToolTip("Jump to Move 0 (starting position)")
-        self.start_pos_button.clicked.connect(lambda: self.show_review_position(0))
         self.move_count_label = QLabel("0 turns")
         self.move_count_label.setObjectName("mutedText")
         history_header.addWidget(history_title)
-        history_header.addWidget(self.start_pos_button)
         history_header.addStretch(1)
         history_header.addWidget(self.move_count_label)
         side_layout.addLayout(history_header)
@@ -3777,42 +3863,63 @@ class MainWindow(QMainWindow):
             return
         self.premoves.clear()
         self.selected_square = None
+        self._premove_auto_selected = False
         self.analysis_label.setText("QUEUED SEQUENCE PURGED.")
         self.refresh_board()
 
     # ------------------------------------------------------------------
     # Board-Only comment bubble(s) & AI-vs-AI speaking indicator
     # ------------------------------------------------------------------
+    def _in_review_or_analysis(self) -> bool:
+        return bool(self.review_mode or self._analysis_box_open)
+
+    def _in_full_board_analysis(self) -> bool:
+        return bool(not self.game_active and self._in_review_or_analysis())
+
     def _sync_ai_speaker_ui(self):
         is_ai = self.mode == "ai_vs_ai"
+        in_rev = self._in_review_or_analysis()
+        fb_rev = self._in_full_board_analysis()
         w_lvl = self.ai_levels.get(chess.WHITE, self.level)
         b_lvl = self.ai_levels.get(chess.BLACK, self.level)
 
         self.board_black_ai_label.setText(f"BLACK AI · L{b_lvl}")
         self.board_white_ai_label.setText(f"WHITE AI · L{w_lvl}")
 
-        # Toggle normal-mode player label vs speaking-AI pill strip
+        # Toggle normal-mode player label, speaking-AI pill strip, and commentary banner.
         self.player_label.setVisible(not is_ai)
-        self.ai_speaker_strip.setVisible(is_ai)
+        self.ai_speaker_strip.setVisible(is_ai and not in_rev)
+        self.analysis_label.setVisible(not in_rev)
 
-        # Toggle Board-Only single avatar vs dual AI avatars
-        self.board_only_ultron_avatar.setVisible(not is_ai)
-        self.board_only_avatar_caption.setVisible(not is_ai)
-        self.board_black_ai_box.setVisible(is_ai)
-        self.board_ai_spacer.setVisible(is_ai)
-        self.board_white_ai_box.setVisible(is_ai)
+        # Toggle Board-Only avatars (play only) vs Type of Move + Move History (analysis/review).
+        show_human_avatar = not is_ai and not in_rev
+        show_dual_ai = is_ai and not in_rev
+        self.board_only_ultron_avatar.setVisible(show_human_avatar)
+        self.board_only_avatar_caption.setVisible(show_human_avatar)
+        if hasattr(self, "board_human_bottom_balance"):
+            self.board_human_bottom_balance.setVisible(show_human_avatar)
+        self.board_black_ai_box.setVisible(show_dual_ai)
+        self.board_ai_spacer.setVisible(show_dual_ai)
+        self.board_white_ai_box.setVisible(show_dual_ai)
+        if hasattr(self, "board_only_review_container"):
+            self.board_only_review_container.setVisible(fb_rev)
 
-        # Keep hidden AI bubbles taking 92px ONLY in AI-vs-AI mode so icons stay
-        # vertically locked dead-center when bubbles pop in/out, and 0px in Human mode.
+        # Keep hidden bubble space ONLY when its corresponding avatar is visible so
+        # icons stay locked dead-center vertically without pushing review boxes around.
+        hb_sp = self.board_comment_bubble.sizePolicy()
+        if hb_sp.retainSizeWhenHidden() != show_human_avatar:
+            hb_sp.setRetainSizeWhenHidden(show_human_avatar)
+            self.board_comment_bubble.setSizePolicy(hb_sp)
+        if not show_human_avatar:
+            self.board_comment_bubble.hide_now()
+
         for bubble in (self.board_black_ai_bubble, self.board_white_ai_bubble):
             sp = bubble.sizePolicy()
-            if sp.retainSizeWhenHidden() != is_ai:
-                sp.setRetainSizeWhenHidden(is_ai)
+            if sp.retainSizeWhenHidden() != show_dual_ai:
+                sp.setRetainSizeWhenHidden(show_dual_ai)
                 bubble.setSizePolicy(sp)
-            if not is_ai:
+            if not show_dual_ai:
                 bubble.hide_now()
-        if is_ai:
-            self.board_comment_bubble.hide_now()
 
         dim_style = (
             "background:#0B111E; color:#64748B; border:1px solid #243248; "
@@ -3845,7 +3952,7 @@ class MainWindow(QMainWindow):
             self.black_ai_speaker_pill.setStyleSheet(neutral_style)
 
     def _on_ultron_comment(self, text: str):
-        if not self.board_only_mode:
+        if not self.board_only_mode or self._in_review_or_analysis():
             return
         if self.mode == "ai_vs_ai":
             if self._last_speaking_ai_color == chess.BLACK:
@@ -4077,6 +4184,8 @@ class MainWindow(QMainWindow):
         self.analysis_box.setVisible(self._analysis_box_open)
         self.match_status_container.setVisible(not self._analysis_box_open)
         self.match_controls_container.setVisible(not self._analysis_box_open)
+        self._sync_ai_speaker_ui()
+        self._sync_board_centering_and_left_clock()
 
     def _close_analysis_box(self):
         self._review_branch_board = None
@@ -4111,8 +4220,38 @@ class MainWindow(QMainWindow):
                 f"QFrame {{ background:#0E1626; border:1px solid {cls_info['color']}; border-radius:8px; }}"
             )
             self.move_classification_card.setVisible(True)
+            if hasattr(self, "board_only_move_type_card"):
+                self.bo_move_class_icon_label.setPixmap(pix)
+                self.bo_move_class_icon_label.setVisible(True)
+                self.bo_move_class_title_label.setText(f"{cls_info['san']}  ·  {cls_info['label']}")
+                self.bo_move_class_title_label.setStyleSheet(
+                    f"font-size:10pt; font-weight:800; color:{cls_info['color']}; border:0; background:transparent;"
+                )
+                self.bo_move_class_reason_label.setText(cls_info["reason"])
+                self.board_only_move_type_card.setStyleSheet(
+                    f"QFrame {{ background:#0E1626; border:1px solid {cls_info['color']}; border-radius:9px; }}"
+                )
         else:
             self.move_classification_card.setVisible(False)
+            if hasattr(self, "board_only_move_type_card"):
+                self.bo_move_class_icon_label.setVisible(False)
+                if self.review_ply == 0 and self._review_branch_board is None:
+                    self.bo_move_class_title_label.setText("Starting Position")
+                    self.bo_move_class_reason_label.setText(
+                        self._top_moves_status or "Use → or click a move below to review"
+                    )
+                else:
+                    self.bo_move_class_title_label.setText("Move Review")
+                    self.bo_move_class_reason_label.setText(
+                        self._top_moves_status or "Run Stockfish Review for move symbols"
+                    )
+                self.bo_move_class_title_label.setStyleSheet(
+                    "font-size:10pt; font-weight:800; color:#E2E8F0; border:0; background:transparent;"
+                )
+                self.board_only_move_type_card.setStyleSheet(
+                    "QFrame { background:#0E1626; border:1px solid #263854; border-radius:9px; }"
+                )
+        self._sync_ai_speaker_ui()
         self.top_moves_status_label.setText(self._top_moves_status)
         self.top_moves_status_label.setVisible(bool(self._top_moves_status))
         for idx, btn in enumerate(self.top_move_buttons):
@@ -4262,12 +4401,26 @@ class MainWindow(QMainWindow):
 
         self.board_only_clock_card.setVisible(show_left_clock)
         self.board_only_left_spacer.setVisible(bool(self.board_only_mode))
+        if hasattr(self, "board_only_claim_draw_button"):
+            is_ai_match = self.mode == "ai_vs_ai"
+            self.board_only_claim_draw_button.setVisible(show_left_clock and not is_ai_match)
+            self.board_only_claim_draw_button.setEnabled(self.claim_draw_button.isEnabled())
+        if hasattr(self, "board_only_forfeit_button"):
+            is_ai_match = self.mode == "ai_vs_ai"
+            self.board_only_forfeit_button.setVisible(show_left_clock)
+            self.board_only_forfeit_button.setText("End Match" if is_ai_match else "Forfeit")
+            self.board_only_forfeit_button.setToolTip(self.forfeit_button.toolTip())
+            self.board_only_forfeit_button.setEnabled(self.forfeit_button.isEnabled())
+
+        fb_rev = self._in_full_board_analysis()
+        panel_w = 290 if (self.board_only_mode and fb_rev) else 250
+        self.board_only_ultron_panel.setFixedWidth(panel_w)
 
         if self.board_only_mode and eval_shown and not show_left_clock:
             eval_and_gap = self.evaluation_graph.width() + 12
-            self.board_only_left_spacer.setFixedWidth(max(0, 250 - eval_and_gap))
+            self.board_only_left_spacer.setFixedWidth(max(0, panel_w - eval_and_gap))
         else:
-            self.board_only_left_spacer.setFixedWidth(250)
+            self.board_only_left_spacer.setFixedWidth(panel_w)
 
         if not self.board_only_mode and eval_shown:
             inner_w = max(0, self.board_card.width() - 28)
@@ -4851,10 +5004,11 @@ class MainWindow(QMainWindow):
         if allow_premove and self.premoves and virtual_board is not None:
             display_board = virtual_board
         if allow_premove and self.selected_square is not None and virtual_board is not None:
-            premove_board = virtual_board
             premove_targets = {
-                move.to_square for move in premove_board.legal_moves
-                if move.from_square == self.selected_square
+                move.to_square
+                for move in self._generate_premove_moves(
+                    virtual_board, self.selected_square, xray_sliders=False
+                )
             }
         self.clear_premoves_button.setVisible(bool(premove_chain))
         if premove_chain:
@@ -4907,8 +5061,6 @@ class MainWindow(QMainWindow):
             best_move_arrow=best_arrow,
             move_badge=move_badge,
         )
-        if hasattr(self, "start_pos_button"):
-            self.start_pos_button.setEnabled(bool(self.board.move_stack))
 
         # One unboxed row per full move. Only rebuild rows when the move list,
         # review selection, or match outcome actually changed.
@@ -4928,6 +5080,8 @@ class MainWindow(QMainWindow):
             self._last_history_signature = history_signature
             self.history_list.clear()
             self.history_list.setToolTip("")
+            if hasattr(self, "board_only_history_list"):
+                self.board_only_history_list.clear()
             history_board = chess.Board()
             review_enabled = True
             for offset in range(0, len(move_stack), 2):
@@ -4986,15 +5140,45 @@ class MainWindow(QMainWindow):
                 item = QListWidgetItem(self.history_list)
                 item.setSizeHint(row_widget.sizeHint())
                 self.history_list.setItemWidget(item, row_widget)
+                if hasattr(self, "board_only_history_list"):
+                    bo_row_widget = MoveHistoryRow(
+                        move_number,
+                        white_san,
+                        black_san,
+                        white_after_ply,
+                        black_after_ply,
+                        latest_side,
+                        review_enabled,
+                        self.review_ply if self.review_mode else None,
+                        self.move_metrics.get(white_after_ply),
+                        self.move_metrics.get(black_after_ply) if black_after_ply is not None else None,
+                        result_label,
+                        is_last_row=(offset + 2 >= len(move_stack)),
+                        white_classification=white_cls,
+                        black_classification=black_cls,
+                        compact=True,
+                    )
+                    bo_row_widget.move_selected.connect(self.show_review_position)
+                    bo_item = QListWidgetItem(self.board_only_history_list)
+                    bo_item.setSizeHint(bo_row_widget.sizeHint())
+                    self.board_only_history_list.setItemWidget(bo_item, bo_row_widget)
 
             full_moves = (len(move_stack) + 1) // 2
             count_text = f"{full_moves} {'turn' if full_moves == 1 else 'turns'}"
             self.move_count_label.setText(count_text)
+            if hasattr(self, "board_only_move_count_label"):
+                self.board_only_move_count_label.setText(count_text)
             if self.history_list.count():
                 self.history_list.doItemsLayout()
+                if hasattr(self, "board_only_history_list"):
+                    self.board_only_history_list.doItemsLayout()
                 if self.review_mode and 0 < self.review_ply < len(move_stack):
                     item_index = min((self.review_ply - 1) // 2, self.history_list.count() - 1)
                     self.history_list.scrollToItem(self.history_list.item(item_index))
+                    if hasattr(self, "board_only_history_list") and self.board_only_history_list.count():
+                        self.board_only_history_list.scrollToItem(
+                            self.board_only_history_list.item(item_index)
+                        )
                 else:
                     self._scroll_history_to_bottom()
                     QTimer.singleShot(30, self._scroll_history_to_bottom)
@@ -5002,6 +5186,10 @@ class MainWindow(QMainWindow):
                 empty = QListWidgetItem("No moves yet — make the first move.")
                 empty.setFlags(Qt.ItemFlag.NoItemFlags)
                 self.history_list.addItem(empty)
+                if hasattr(self, "board_only_history_list"):
+                    bo_empty = QListWidgetItem("No moves yet.")
+                    bo_empty.setFlags(Qt.ItemFlag.NoItemFlags)
+                    self.board_only_history_list.addItem(bo_empty)
 
         if self.review_mode:
             suffix = (
@@ -5015,6 +5203,7 @@ class MainWindow(QMainWindow):
             self.review_position_label.setText("MATCH COMPLETE · Click a move or use ← / → to review.")
 
         self._update_review_panel()
+        self._sync_ai_speaker_ui()
         self._sync_board_centering_and_left_clock()
         self.undo_button.setEnabled(
             (bool(self.board.move_stack) or self.claimed_draw is not None)
@@ -5034,22 +5223,103 @@ class MainWindow(QMainWindow):
 
     def _can_queue_premove(self) -> bool:
         return (
-            self.game_active and self.mode == "human"
+            self.game_active
+            and not self.game_is_finished()
+            and self.mode == "human"
             and self.board.turn != self.human_color
-            and self._active_worker is not None
-            and self._active_worker.isRunning()
             and not self.review_mode
         )
 
+    def _generate_premove_moves(
+        self,
+        vboard: chess.Board,
+        from_square: chess.Square,
+        *,
+        xray_sliders: bool = True,
+    ) -> list[chess.Move]:
+        """Chess.com-style geometric premoves (continuous marches, captures & recaptures)."""
+        piece = vboard.piece_at(from_square)
+        if piece is None or piece.color != self.human_color:
+            return []
+        f0, r0 = chess.square_file(from_square), chess.square_rank(from_square)
+        kind = piece.piece_type
+        moves: list[chess.Move] = []
+
+        def _add_pawn_move(to_sq: chess.Square, promo_rank: int):
+            if chess.square_rank(to_sq) == promo_rank:
+                for p in (chess.QUEEN, chess.ROOK, chess.BISHOP, chess.KNIGHT):
+                    moves.append(chess.Move(from_square, to_sq, promotion=p))
+            else:
+                moves.append(chess.Move(from_square, to_sq))
+
+        if kind == chess.PAWN:
+            step = 1 if self.human_color == chess.WHITE else -1
+            start_rank = 1 if self.human_color == chess.WHITE else 6
+            promo_rank = 7 if self.human_color == chess.WHITE else 0
+            r1 = r0 + step
+            if 0 <= r1 < 8:
+                # 1-step forward push (allowed even if enemy-occupied; blocked only by own piece)
+                sq1 = chess.square(f0, r1)
+                p1 = vboard.piece_at(sq1)
+                if p1 is None or p1.color != self.human_color:
+                    _add_pawn_move(sq1, promo_rank)
+                # 2-step forward push from starting rank
+                if r0 == start_rank:
+                    r2 = r0 + 2 * step
+                    sq2 = chess.square(f0, r2)
+                    p2 = vboard.piece_at(sq2)
+                    if (p1 is None or p1.color != self.human_color) and (p2 is None or p2.color != self.human_color):
+                        _add_pawn_move(sq2, promo_rank)
+                # Both diagonal captures / anticipated captures / recaptures
+                for df in (-1, 1):
+                    f1 = f0 + df
+                    if 0 <= f1 < 8:
+                        _add_pawn_move(chess.square(f1, r1), promo_rank)
+            return moves
+
+        if kind == chess.KNIGHT:
+            for df, dr in ((-2, -1), (-2, 1), (-1, -2), (-1, 2), (1, -2), (1, 2), (2, -1), (2, 1)):
+                f1, r1 = f0 + df, r0 + dr
+                if 0 <= f1 < 8 and 0 <= r1 < 8:
+                    moves.append(chess.Move(from_square, chess.square(f1, r1)))
+            return moves
+
+        if kind == chess.KING:
+            for df in (-1, 0, 1):
+                for dr in (-1, 0, 1):
+                    if df == 0 and dr == 0:
+                        continue
+                    f1, r1 = f0 + df, r0 + dr
+                    if 0 <= f1 < 8 and 0 <= r1 < 8:
+                        moves.append(chess.Move(from_square, chess.square(f1, r1)))
+            home_rank = 0 if self.human_color == chess.WHITE else 7
+            if (f0, r0) == (4, home_rank):
+                moves.append(chess.Move(from_square, chess.square(6, home_rank)))
+                moves.append(chess.Move(from_square, chess.square(2, home_rank)))
+            return moves
+
+        rays: list[tuple[int, int]] = []
+        if kind in (chess.BISHOP, chess.QUEEN):
+            rays.extend([(-1, -1), (-1, 1), (1, -1), (1, 1)])
+        if kind in (chess.ROOK, chess.QUEEN):
+            rays.extend([(-1, 0), (1, 0), (0, -1), (0, 1)])
+        for df, dr in rays:
+            f1, r1 = f0 + df, r0 + dr
+            while 0 <= f1 < 8 and 0 <= r1 < 8:
+                sq = chess.square(f1, r1)
+                moves.append(chess.Move(from_square, sq))
+                if not xray_sliders and vboard.piece_at(sq) is not None:
+                    break
+                f1 += df
+                r1 += dr
+        return moves
+
     def _premove_candidates(self, from_square: chess.Square, to_square: chess.Square) -> list[chess.Move]:
-        """Find moves the human could intend now; revalidate after the AI move."""
-        candidate_board = (
-            self.board if self.board.turn == self.human_color
-            else self._virtual_premove_board()
-        )
+        """Find geometric premove candidates; revalidate strictly before execution."""
+        vboard = self._virtual_premove_board()
         return [
-            move for move in candidate_board.legal_moves
-            if move.from_square == from_square and move.to_square == to_square
+            move for move in self._generate_premove_moves(vboard, from_square, xray_sliders=True)
+            if move.to_square == to_square
         ]
 
     def _queue_premove(self, from_square: chess.Square, to_square: chess.Square):
@@ -5066,6 +5336,7 @@ class MainWindow(QMainWindow):
                 vboard.piece_at(from_square)
                 and vboard.piece_at(from_square).color == self.human_color
             ) else None
+            self._premove_auto_selected = False
             self.analysis_label.setText("DESTINATION INVALID FOR QUEUEING.")
             self.refresh_board()
             return
@@ -5073,7 +5344,10 @@ class MainWindow(QMainWindow):
         # again against the actual board before it can be executed.
         move = next((candidate for candidate in candidates if candidate.promotion == chess.QUEEN), candidates[0])
         self.premoves.append(move)
-        self.selected_square = None
+        # Auto-select destination square so continuous chains (e2->e3->e4->e5)
+        # work in single clicks or drags.
+        self.selected_square = move.to_square
+        self._premove_auto_selected = True
         self.analysis_label.setText(
             f"PREMOVE #{len(self.premoves)} LOCKED "
             f"({chess.square_name(from_square)} -> {chess.square_name(to_square)}). ESC TO PURGE."
@@ -5095,6 +5369,8 @@ class MainWindow(QMainWindow):
         )
         if matched is None:
             self.premoves.clear()
+            self.selected_square = None
+            self._premove_auto_selected = False
             self.analysis_label.setText("QUEUED SEQUENCE INVALIDATED BY BOARD STATE.")
             self.refresh_board()
             return False
@@ -5102,9 +5378,14 @@ class MainWindow(QMainWindow):
         san = before.san(matched)
         if not self._commit_move(matched):
             self.premoves.clear()
+            self.selected_square = None
+            self._premove_auto_selected = False
             self.analysis_label.setText("QUEUED MOVE ABORTED.")
             self.refresh_board()
             return False
+        if not self.premoves:
+            self.selected_square = None
+            self._premove_auto_selected = False
         self._play_post_move_sound()
         self.analysis_label.setText(f"EXECUTED ({san}). YOUR RESPONSE WAS PREDICTABLE.")
         self.refresh_board()
@@ -5130,6 +5411,7 @@ class MainWindow(QMainWindow):
         if not self._commit_move(move):
             return
         self.premoves.clear()
+        self._premove_auto_selected = False
         self._play_post_move_sound()
         self._last_human_move_note = f"You played {san}. {explain_move(before, move)}"
         after = before.copy(stack=False)
@@ -5232,19 +5514,27 @@ class MainWindow(QMainWindow):
             if self.selected_square is None:
                 if piece and piece.color == self.human_color:
                     self.selected_square = square
+                    self._premove_auto_selected = False
                     self.refresh_board()
                 return
             if square == self.selected_square:
                 self.selected_square = None
+                self._premove_auto_selected = False
                 self.refresh_board()
+                return
+            if piece and piece.color == self.human_color:
+                if not self._premove_auto_selected and self._premove_candidates(self.selected_square, square):
+                    self._queue_premove(self.selected_square, square)
+                else:
+                    self.selected_square = square
+                    self._premove_auto_selected = False
+                    self.refresh_board()
                 return
             if self._premove_candidates(self.selected_square, square):
                 self._queue_premove(self.selected_square, square)
-            elif piece and piece.color == self.human_color:
-                self.selected_square = square
-                self.refresh_board()
             else:
                 self.selected_square = None
+                self._premove_auto_selected = False
                 self.refresh_board()
             return
         piece = self.board.piece_at(square)
@@ -5306,6 +5596,7 @@ class MainWindow(QMainWindow):
         self._review_top_moves = []
         self._set_analysis_box_open(False)
         self.premove = None
+        self._premove_auto_selected = False
         self._last_human_move_note = None
         self._recent_ultron_comments.clear()
         self.annotation_arrows.clear()
@@ -5399,6 +5690,7 @@ class MainWindow(QMainWindow):
         self.game_id += 1
         self._cancel_stale_workers()
         self.premove = None
+        self._premove_auto_selected = False
         self._last_human_move_note = None
         self.selected_square = None
         self.review_mode = False
@@ -5540,6 +5832,7 @@ class MainWindow(QMainWindow):
             game_id,
             think_time,
             self_play=(self.mode == "ai_vs_ai"),
+            clock_enabled=self.clock_enabled,
         )
         worker.move_found.connect(self.on_bot_move_found)
         worker.error_found.connect(self.on_bot_error)
@@ -5594,7 +5887,13 @@ class MainWindow(QMainWindow):
         if self.game_active and not self.game_is_finished() and (
             self.mode == "ai_vs_ai" or (self.mode == "human" and self.board.turn != self.human_color)
         ):
-            QTimer.singleShot(220, self.start_bot_turn)
+            if not self.clock_enabled:
+                next_delay_ms = 180
+            elif self.clock_remaining[self.board.turn] < 20.0:
+                next_delay_ms = 12
+            else:
+                next_delay_ms = 40
+            QTimer.singleShot(next_delay_ms, self.start_bot_turn)
 
     def on_bot_error(self, game_id: int, message: str):
         if game_id != self.game_id or not self.game_active:
@@ -5672,6 +5971,7 @@ class MainWindow(QMainWindow):
         self.evaluation_graph.set_game_result(self.actual_winner, self.actual_draw)
         self.game_active = False
         self.premove = None
+        self._premove_auto_selected = False
         self.selected_square = None
         self._ai_analysis_timer.stop()
         self.stockfish_review_button.setEnabled(bool(self.board.move_stack))
@@ -5910,6 +6210,7 @@ class MainWindow(QMainWindow):
             "End the AI-vs-AI match now" if is_ai_match else "Resign this match; Neural Chess wins"
         )
         self.stockfish_review_button.setVisible(has_finished_game)
+        self._sync_board_centering_and_left_clock()
 
         # Keep review progress visible after review starts/completes, but never
         # take space during a live game or on the initial empty board.
@@ -6006,6 +6307,7 @@ class MainWindow(QMainWindow):
         self._sync_ai_speaker_ui()
         self.undo_button.setEnabled(bool(self.board.move_stack) and not self._clock_expired)
         self.forfeit_button.setEnabled(self.game_active and not self.game_is_finished())
+        self._sync_board_centering_and_left_clock()
 
 
 def main():

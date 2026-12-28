@@ -423,6 +423,142 @@ class UiAndMemoryTests(unittest.TestCase):
         finally:
             self._cleanup(w)
 
+    def test_start_button_removed_and_full_board_draw_forfeit_buttons(self):
+        w = self._window()
+        try:
+            self.assertFalse(hasattr(w, "start_pos_button"))
+            w._set_board_only_mode(True)
+            w.mode = "human"
+            w.game_active = True
+            w.update_status()
+            self.assertFalse(w.board_only_clock_card.isHidden())
+            self.assertFalse(w.board_only_claim_draw_button.isHidden())
+            self.assertFalse(w.board_only_forfeit_button.isHidden())
+            self.assertEqual(w.board_only_forfeit_button.text(), "Forfeit")
+
+            w.mode = "ai_vs_ai"
+            w.update_status()
+            self.assertTrue(w.board_only_claim_draw_button.isHidden())
+            self.assertFalse(w.board_only_forfeit_button.isHidden())
+            self.assertEqual(w.board_only_forfeit_button.text(), "End Match")
+
+            w.game_active = False
+            w.update_status()
+            self.assertTrue(w.board_only_claim_draw_button.isHidden())
+            self.assertTrue(w.board_only_forfeit_button.isHidden())
+        finally:
+            self._cleanup(w)
+
+    def test_continuous_pawn_premoves_and_capture_premoves(self):
+        w = self._window()
+        try:
+            # Make it Black (AI)'s turn with NO running worker (tests dead-zone fix too)
+            w.mode = "human"
+            w.human_color = chess.WHITE
+            w.game_active = True
+            w.review_mode = False
+            w.board.push_san("a3")
+            w._active_worker = None
+            self.assertTrue(w._can_queue_premove())
+
+            # 4 clicks: e2 -> e3 -> e4 -> e5
+            w.on_square_click(chess.E2)
+            w.on_square_click(chess.E3)
+            w.on_square_click(chess.E4)
+            w.on_square_click(chess.E5)
+            self.assertEqual([m.uci() for m in w.premoves], ["e2e3", "e3e4", "e4e5"])
+
+            # Clear and test anticipated diagonal capture premove onto empty square (d2 -> c3? no, e2 -> d3)
+            w._clear_premoves()
+            w.on_square_click(chess.E2)
+            w.on_square_click(chess.D3)
+            self.assertEqual([m.uci() for m in w.premoves], ["e2d3"])
+
+            # Test direct capture premove onto an enemy piece & recapture onto friendly piece
+            w._clear_premoves()
+            w.board = chess.Board("4k3/8/8/3p4/4P3/3N4/8/4K3 b - - 0 1")
+            w.on_square_click(chess.E4)
+            w.on_square_click(chess.D5)
+            self.assertEqual([m.uci() for m in w.premoves], ["e4d5"])
+
+            # Recapture premove: knight f3 -> friendly pawn on d4
+            w._clear_premoves()
+            w.board = chess.Board("4k3/8/8/8/3P4/5N2/8/4K3 b - - 0 1")
+            w.on_square_click(chess.F3)
+            w.on_square_click(chess.D4)
+            self.assertEqual([m.uci() for m in w.premoves], ["f3d4"])
+        finally:
+            self._cleanup(w)
+
+    def test_commentary_hidden_during_review_and_full_board_analysis_shows_move_type_and_history(self):
+        w = self._window()
+        try:
+            # Active non-review state: commentary banner is visible.
+            w.game_active = True
+            w.review_mode = False
+            w._set_analysis_box_open(False)
+            self.assertFalse(w.analysis_label.isHidden())
+
+            # Opening analysis or review hides commentary banner and speaker strip.
+            w._set_analysis_box_open(True)
+            self.assertTrue(w.analysis_label.isHidden())
+            self.assertTrue(w.ai_speaker_strip.isHidden())
+
+            # Finished 2-ply game in Full-Board review mode.
+            for san in ("e4", "e5"):
+                w.board.push_san(san)
+            w.game_active = False
+            w.review_mode = True
+            w.resize(1920, 1080)
+            w.show()
+            w._on_stockfish_completed(
+                w._stockfish_review_generation,
+                {
+                    "scores": [25, 20, 25],
+                    "top_moves_by_ply": [
+                        [{"rank": 1, "uci": "e2e4", "san": "e4", "score_cp": 25, "score_label": "+0.2", "pv_san": "e4"}],
+                        [{"rank": 1, "uci": "e7e5", "san": "e5", "score_cp": 20, "score_label": "+0.2", "pv_san": "e5"}],
+                        [],
+                    ],
+                },
+            )
+            w._set_board_only_mode(True)
+            w.show_review_position(1)
+            self.app.processEvents()
+
+            self.assertTrue(w.board_only_ultron_avatar.isHidden())
+            self.assertTrue(w.board_black_ai_box.isHidden())
+            self.assertTrue(w.board_comment_bubble.isHidden())
+            self.assertFalse(w.board_only_review_container.isHidden())
+            self.assertIn("e4", w.bo_move_class_title_label.text())
+            self.assertEqual(w.board_only_history_list.count(), 1)
+
+            # New commentary messages must NOT pop up bubbles during review.
+            w._on_ultron_comment("SHOULD NOT POP UP")
+            self.assertTrue(w.board_comment_bubble.isHidden())
+            self.assertTrue(w.board_black_ai_bubble.isHidden())
+            self.assertTrue(w.board_white_ai_bubble.isHidden())
+
+            card_cx = w.board_card.width() / 2.0
+            brect = w.board_widget._board_rect().translated(w.board_widget.geometry().topLeft())
+            self.assertLessEqual(abs(brect.center().x() - card_cx), 1.5)
+        finally:
+            self._cleanup(w)
+
+    def test_bot_worker_no_ponder_sleep_in_timed_self_play(self):
+        import time
+        from src.gui.main import BotWorker
+
+        bot = Mock()
+        bot.choose_move.return_value = chess.Move.from_uci("e2e4")
+        worker = BotWorker(
+            bot, chess.Board(), level=10, game_id=1,
+            think_time_seconds=0.5, self_play=True, clock_enabled=True,
+        )
+        t0 = time.monotonic()
+        worker.run()
+        self.assertLess(time.monotonic() - t0, 0.25)
+
 
 if __name__ == "__main__":
     unittest.main()

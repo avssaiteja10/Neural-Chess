@@ -18,7 +18,7 @@ INF = math.inf
 _TT_EXACT = 0
 _TT_LOWER = 1
 _TT_UPPER = 2
-_MAX_TT_ENTRIES = 65_536
+_MAX_TT_ENTRIES = 131_072
 _MAX_Q_DEPTH = 4
 
 
@@ -95,6 +95,7 @@ def _ordered_moves(
     tt_move: chess.Move | None = None,
     killers: tuple[chess.Move, ...] = (),
     history: dict[tuple[bool, int, int], int] | None = None,
+    ply: int = 0,
 ) -> list[chess.Move]:
     moves = list(board.legal_moves)
     moves.sort(
@@ -105,6 +106,8 @@ def _ordered_moves(
     )
     if limit is None or board.is_check():
         return moves
+    # Give high-level search extra quiet-move visibility near the root.
+    effective_limit = (limit + 6) if (limit >= 10 and ply <= 2) else limit
     # Always keep captures, promotions, and TT move even if beam_width is small.
     kept: list[chess.Move] = []
     quiet_count = 0
@@ -116,7 +119,7 @@ def _ordered_moves(
         )
         if is_tactical:
             kept.append(move)
-        elif quiet_count < limit:
+        elif quiet_count < effective_limit:
             kept.append(move)
             quiet_count += 1
     return kept
@@ -216,6 +219,7 @@ def _minimax(
     tt: dict | None = None,
     killer_moves: dict[int, list[chess.Move]] | None = None,
     history: dict[tuple[bool, int, int], int] | None = None,
+    max_q_depth: int = _MAX_Q_DEPTH,
 ) -> float:
     """Return a position score from White's perspective."""
     _check_search_stop(deadline, stop_event)
@@ -250,7 +254,7 @@ def _minimax(
 
     if depth <= 0:
         if value_evaluator is None:
-            score = _quiesce(board, alpha, beta, ply, _MAX_Q_DEPTH, deadline, stop_event)
+            score = _quiesce(board, alpha, beta, ply, max_q_depth, deadline, stop_event)
         else:
             heuristic_score = evaluate_position(board)
             neural_value = max(-1.0, min(1.0, float(value_evaluator(board))))
@@ -263,12 +267,14 @@ def _minimax(
         return score
 
     killers = tuple(killer_moves.get(ply, ())) if killer_moves is not None else ()
+    in_check = board.is_check()
     moves = _ordered_moves(
         board,
         beam_width,
         tt_move=tt_move,
         killers=killers,
         history=history,
+        ply=ply,
     )
     if not moves:
         return 0.0
@@ -279,16 +285,32 @@ def _minimax(
         alpha = max(alpha, best)
         if alpha >= beta:
             return best
-        for move in moves:
+        for move_idx, move in enumerate(moves):
             _check_search_stop(deadline, stop_event)
             is_quiet = not board.is_capture(move) and move.promotion is None
             board.push(move)
             try:
-                score = _minimax(
-                    board, depth - 1, alpha, beta, ply + 1, beam_width,
-                    value_evaluator, deadline, stop_event,
-                    tt=tt, killer_moves=killer_moves, history=history,
-                )
+                if depth >= 3 and move_idx >= 4 and is_quiet and not in_check and not board.is_check():
+                    score = _minimax(
+                        board, depth - 2, alpha, beta, ply + 1, beam_width,
+                        value_evaluator, deadline, stop_event,
+                        tt=tt, killer_moves=killer_moves, history=history,
+                        max_q_depth=max_q_depth,
+                    )
+                    if score > alpha:
+                        score = _minimax(
+                            board, depth - 1, alpha, beta, ply + 1, beam_width,
+                            value_evaluator, deadline, stop_event,
+                            tt=tt, killer_moves=killer_moves, history=history,
+                            max_q_depth=max_q_depth,
+                        )
+                else:
+                    score = _minimax(
+                        board, depth - 1, alpha, beta, ply + 1, beam_width,
+                        value_evaluator, deadline, stop_event,
+                        tt=tt, killer_moves=killer_moves, history=history,
+                        max_q_depth=max_q_depth,
+                    )
             finally:
                 board.pop()
 
@@ -313,16 +335,32 @@ def _minimax(
         beta = min(beta, best)
         if alpha >= beta:
             return best
-        for move in moves:
+        for move_idx, move in enumerate(moves):
             _check_search_stop(deadline, stop_event)
             is_quiet = not board.is_capture(move) and move.promotion is None
             board.push(move)
             try:
-                score = _minimax(
-                    board, depth - 1, alpha, beta, ply + 1, beam_width,
-                    value_evaluator, deadline, stop_event,
-                    tt=tt, killer_moves=killer_moves, history=history,
-                )
+                if depth >= 3 and move_idx >= 4 and is_quiet and not in_check and not board.is_check():
+                    score = _minimax(
+                        board, depth - 2, alpha, beta, ply + 1, beam_width,
+                        value_evaluator, deadline, stop_event,
+                        tt=tt, killer_moves=killer_moves, history=history,
+                        max_q_depth=max_q_depth,
+                    )
+                    if score < beta:
+                        score = _minimax(
+                            board, depth - 1, alpha, beta, ply + 1, beam_width,
+                            value_evaluator, deadline, stop_event,
+                            tt=tt, killer_moves=killer_moves, history=history,
+                            max_q_depth=max_q_depth,
+                        )
+                else:
+                    score = _minimax(
+                        board, depth - 1, alpha, beta, ply + 1, beam_width,
+                        value_evaluator, deadline, stop_event,
+                        tt=tt, killer_moves=killer_moves, history=history,
+                        max_q_depth=max_q_depth,
+                    )
             finally:
                 board.pop()
 
@@ -377,7 +415,7 @@ def _compute_root_policy_priors(
     for move, logit, exp_v in zip(legal_moves, logits, exps):
         prob = exp_v / total
         log_p = max(-4.0, (logit - max_logit) - log_total)
-        priors[move] = 55.0 * prob + 14.0 * log_p
+        priors[move] = 32.0 * prob + 8.0 * log_p
     return priors
 
 
@@ -428,22 +466,29 @@ def choose_search_move(
 
     best_move = legal_moves[0]
     completed_depth = 0
+    q_depth = min(_MAX_Q_DEPTH, max(1, int(depth)))
     tt: dict = {}
     killer_moves: dict[int, list[chess.Move]] = {}
     history: dict[tuple[bool, int, int], int] = {}
 
     for current_depth in range(1, depth + 1):
+        prior_scale = 1.0 / (1.0 + 0.30 * max(0, current_depth - 2))
+        prior_slack = (
+            ((max(priors.values()) - min(priors.values())) * prior_scale + 2.0)
+            if priors else 0.0
+        )
         iteration_moves = [best_move] + [m for m in legal_moves if m != best_move]
         iteration_best_move = best_move
         iteration_best_combined = -INF if root_turn == chess.WHITE else INF
         alpha, beta = -INF, INF
         searched_any = False
+        first_move_done = False
         partial_best_move = best_move
         scored_moves: list[tuple[float, chess.Move]] = []
 
         try:
             _check_search_stop(deadline, stop_event)
-            for move in iteration_moves:
+            for idx, move in enumerate(iteration_moves):
                 _check_search_stop(deadline, stop_event)
                 board.push(move)
                 try:
@@ -451,13 +496,18 @@ def choose_search_move(
                         board, current_depth - 1, alpha, beta, 1, beam_width,
                         value_evaluator, deadline, stop_event,
                         tt=tt, killer_moves=killer_moves, history=history,
+                        max_q_depth=q_depth,
                     )
                 finally:
                     board.pop()
 
-                # Do not distort forced mate scores with policy priors.
+                if idx == 0:
+                    first_move_done = True
+
+                # Do not distort forced mate scores with policy priors; decay
+                # prior influence at deeper iterations so tactics dominate.
                 if priors and abs(raw_score) < MATE_SCORE - 1000.0:
-                    prior_cp = priors.get(move, 0.0)
+                    prior_cp = priors.get(move, 0.0) * prior_scale
                     combined = raw_score + (prior_cp if root_turn == chess.WHITE else -prior_cp)
                 else:
                     combined = raw_score
@@ -468,23 +518,29 @@ def choose_search_move(
                     if combined > iteration_best_combined:
                         iteration_best_combined = combined
                         iteration_best_move = move
-                    # Keep alpha conservative relative to raw scores so priors
-                    # never prune a valid tactical refutation.
-                    alpha = max(alpha, raw_score - 120.0)
+                    # Tight alpha bound derived from exact decayed prior span.
+                    alpha = max(alpha, raw_score - prior_slack)
                 else:
                     if combined < iteration_best_combined:
                         iteration_best_combined = combined
                         iteration_best_move = move
-                    beta = min(beta, raw_score + 120.0)
+                    beta = min(beta, raw_score + prior_slack)
                 partial_best_move = iteration_best_move
 
         except SearchInterrupted:
-            if completed_depth == 0 and searched_any:
+            if (completed_depth == 0 and searched_any) or (
+                first_move_done and partial_best_move != best_move
+            ):
                 best_move = partial_best_move
             break
 
         best_move = iteration_best_move
         completed_depth = current_depth
+        # Stop immediately once a forced checkmate is proven.
+        if (root_turn == chess.WHITE and iteration_best_combined >= MATE_SCORE - 200) or (
+            root_turn == chess.BLACK and iteration_best_combined <= -MATE_SCORE + 200
+        ):
+            break
         scored_moves.sort(key=lambda item: item[0], reverse=(root_turn == chess.WHITE))
         legal_moves = [move for _score, move in scored_moves]
 

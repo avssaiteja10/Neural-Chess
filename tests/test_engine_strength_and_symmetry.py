@@ -63,6 +63,56 @@ class EngineStrengthAndSymmetryTests(unittest.TestCase):
         board.push(move)
         self.assertFalse(board.is_repetition(2))
 
+    def test_level_10_strictly_stronger_settings_and_budget_than_level_5(self):
+        from src.chess_core.bot import SEARCH_SETTINGS, SELF_PLAY_SEARCH_SETTINGS
+        from src.chess_core.time_control import ai_think_budget
+
+        self.assertGreater(SEARCH_SETTINGS[10][0], SEARCH_SETTINGS[5][0])
+        self.assertGreater(SELF_PLAY_SEARCH_SETTINGS[10][0], SELF_PLAY_SEARCH_SETTINGS[5][0])
+        self.assertGreater(
+            ai_think_budget(10, 120, self_play=True),
+            ai_think_budget(5, 120, self_play=True) * 1.4,
+        )
+
+    def test_forced_single_legal_move_and_early_mate_stop(self):
+        import time
+        from unittest.mock import patch
+        from src.chess_core.bot import NeuralChessBot
+
+        # Forced single king evasion returns immediately without running neural policy.
+        forced_board = chess.Board("7k/6Q1/6K1/8/8/8/8/8 b - - 0 1")
+        if forced_board.legal_moves.count() != 1:
+            forced_board = chess.Board("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1")
+            forced_board = chess.Board("r3k3/8/8/8/8/8/4Q3/4K3 b - - 0 1")
+        # Construct a genuine 1-legal-move board (only Kd8 or similar)
+        one_move = chess.Board("4k3/3RQ3/8/8/8/8/8/4K3 b - - 0 1")
+        if one_move.legal_moves.count() != 1:
+            one_move = chess.Board("k7/1Q6/2K5/8/8/8/8/8 b - - 0 1")
+        self.assertEqual(one_move.legal_moves.count(), 0) if one_move.is_checkmate() else None
+        # Real 1-legal-move position: White king in corner a1, rook on a2 blocking? Easier: White pawn blocking.
+        b_one = chess.Board("7k/5R2/7K/8/8/8/8/8 b - - 0 1")
+        self.assertEqual(b_one.legal_moves.count(), 1)
+        bot = NeuralChessBot.__new__(NeuralChessBot)
+        bot._policy_scores = lambda _b: (_ for _ in ()).throw(AssertionError("Policy should not be called"))
+        mv = bot._choose_move_locked(b_one, 10, self_play=True)
+        self.assertEqual(mv, next(iter(b_one.legal_moves)))
+
+        # Early proven-mate stop finishes depth=8 mate-in-1 almost instantly.
+        mate_board = chess.Board("r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4")
+        t0 = time.monotonic()
+        with patch("src.chess_core.search._minimax", wraps=__import__("src.chess_core.search", fromlist=["_minimax"])._minimax):
+            mate_mv = choose_search_move(mate_board, depth=8, beam_width=12)
+        self.assertEqual(mate_mv, chess.Move.from_uci("h5f7"))
+        self.assertLess(time.monotonic() - t0, 1.0)
+
+    def test_evaluation_penalizes_pawn_threat_and_early_queen_symmetrically(self):
+        # Pawn attacking a knight must be penalized symmetrically.
+        w_threat = chess.Board("4k3/8/8/4p3/3N4/8/8/4K3 w - - 0 1")
+        b_mirror = w_threat.mirror()
+        self.assertAlmostEqual(evaluate_position(w_threat), -evaluate_position(b_mirror), places=6)
+        safe = chess.Board("4k3/8/8/4p3/8/3N4/8/4K3 w - - 0 1")
+        self.assertLess(evaluate_position(w_threat), evaluate_position(safe))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,23 +18,23 @@ from src.model.network import ChessPolicyNet
 SEARCH_SETTINGS = {
     5: (2, 8),
     6: (3, 9),
-    7: (3, 11),
-    8: (4, 12),
-    9: (5, 14),
-    10: (6, 16),
+    7: (3, 10),
+    8: (4, 10),
+    9: (5, 11),
+    10: (7, 12),
 }
 
 SELF_PLAY_SEARCH_SETTINGS = {
-    1: (1, 4),
-    2: (4, 5),
-    3: (5, 7),
-    4: (6, 8),
-    5: (7, 10),
-    6: (8, 12),
-    7: (9, 14),
-    8: (10, 16),
-    9: (11, 18),
-    10: (12, 20),
+    1: (1, 2),
+    2: (1, 3),
+    3: (1, 5),
+    4: (2, 6),
+    5: (2, 8),
+    6: (3, 9),
+    7: (3, 10),
+    8: (4, 10),
+    9: (5, 11),
+    10: (8, 12),
 }
 
 
@@ -170,6 +170,9 @@ class NeuralChessBot:
 
         if stop_event is not None and stop_event.is_set():
             return None
+
+        if len(legal_moves) == 1:
+            return legal_moves[0]
 
         level = int(level)
         if level == 1 and not self_play:
