@@ -111,13 +111,16 @@ class UiAndMemoryTests(unittest.TestCase):
         try:
             self.assertFalse(w._analysis_box_open)
             self.assertTrue(w.analysis_box.isHidden())
+            self.assertFalse(w.match_status_container.isHidden())
             self.assertFalse(w.match_controls_container.isHidden())
             w._set_analysis_box_open(True)
             self.assertFalse(w.analysis_box.isHidden())
+            self.assertTrue(w.match_status_container.isHidden())
             self.assertTrue(w.match_controls_container.isHidden())
             w.close_analysis_button.click()
             self.assertFalse(w._analysis_box_open)
             self.assertTrue(w.analysis_box.isHidden())
+            self.assertFalse(w.match_status_container.isHidden())
             self.assertFalse(w.match_controls_container.isHidden())
         finally:
             self._cleanup(w)
@@ -377,6 +380,46 @@ class UiAndMemoryTests(unittest.TestCase):
             w._sync_ai_speaker_ui()
             self.assertIn("SPEAKING", w.white_ai_speaker_pill.text())
             self.assertNotIn("SPEAKING", w.black_ai_speaker_pill.text())
+        finally:
+            self._cleanup(w)
+
+    def test_board_only_left_clock_visible_only_while_playing_and_board_centered(self):
+        w = self._window()
+        try:
+            w.resize(1920, 1080)
+            w.show()
+            w._set_board_only_mode(True)
+            w.game_active = False
+            w.update_clock_display()
+            w.refresh_board()
+            self.app.processEvents()
+            self.assertTrue(w.board_only_clock_card.isHidden())
+            self.assertEqual(w.board_only_left_spacer.width(), w.board_only_ultron_panel.width())
+
+            # Playing timed game -> clock card visible on left & board centered
+            w.time_control = {"base_seconds": 300, "increment_seconds": 2, "label": "5m+2"}
+            w.clock_remaining = {chess.WHITE: 300.0, chess.BLACK: 295.0}
+            w.game_active = True
+            w.review_mode = False
+            w.update_clock_display()
+            w.refresh_board()
+            self.app.processEvents()
+            self.assertFalse(w.board_only_clock_card.isHidden())
+            self.assertEqual(w.board_only_top_clock_value.text(), "04:55")
+            self.assertEqual(w.board_only_bottom_clock_value.text(), "05:00")
+            card_cx = w.board_card.width() / 2.0
+            brect = w.board_widget._board_rect().translated(w.board_widget.geometry().topLeft())
+            self.assertLessEqual(abs(brect.center().x() - card_cx), 1.5)
+
+            # Review mode with eval graph -> clock card hidden & board still centered
+            w.game_active = False
+            w.review_mode = True
+            w.evaluation_graph.setVisible(True)
+            w.refresh_board()
+            self.app.processEvents()
+            self.assertTrue(w.board_only_clock_card.isHidden())
+            brect_rev = w.board_widget._board_rect().translated(w.board_widget.geometry().topLeft())
+            self.assertLessEqual(abs(brect_rev.center().x() - card_cx), 1.5)
         finally:
             self._cleanup(w)
 

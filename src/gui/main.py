@@ -79,6 +79,19 @@ from src.gui.preferences import (
     save_game_preferences,
 )
 
+# Optional external move-classification plugin. Deleting src/move_review/ or
+# setting ENABLED = False cleanly disables all move badges with zero breakage.
+try:
+    from src import move_review as _ext_move_review
+except ImportError:
+    _ext_move_review = None
+
+
+def _move_review_api():
+    if _ext_move_review is not None and getattr(_ext_move_review, "is_enabled", lambda: False)():
+        return _ext_move_review
+    return None
+
 PIECE_SYMBOLS = {
     (chess.WHITE, chess.KING): "♔",
     (chess.WHITE, chess.QUEEN): "♕",
@@ -673,7 +686,7 @@ class StockfishReviewWorker(QThread):
                 infos = engine.analyse(
                     position,
                     chess.engine.Limit(time=self.seconds_per_position),
-                    multipv=3,
+                    multipv=5 if _move_review_api() is not None else 3,
                 )
                 if not isinstance(infos, list):
                     infos = [infos]
@@ -746,7 +759,7 @@ class StockfishTopMovesWorker(QThread):
     completed = Signal(int, list)
     failed = Signal(int, str)
 
-    def __init__(self, executable: Path, fen: str, request_id: int, multipv: int = 3, seconds: float = 0.25):
+    def __init__(self, executable: Path, fen: str, request_id: int, multipv: int = 5, seconds: float = 0.25):
         super().__init__()
         self.executable = Path(executable)
         self.fen = fen
@@ -832,6 +845,7 @@ class ChessBoardWidget(QWidget):
         self.premove_targets: set[int] = set()
         self.premove_chain: list[tuple[int, int]] = []
         self.best_move_arrow: tuple[int, int] | None = None
+        self.move_badge: tuple[int, QPixmap] | None = None
         self.premove_squares: set[int] = set()
         self.last_move: chess.Move | None = None
         self.interaction_color = chess.WHITE
@@ -907,8 +921,10 @@ class ChessBoardWidget(QWidget):
         annotation_arrows: list[tuple[int, int]] | None = None,
         animate_move: bool = True,
         best_move_arrow: tuple[int, int] | None = None,
+        move_badge: tuple[int, QPixmap] | None = None,
     ):
         self.best_move_arrow = best_move_arrow
+        self.move_badge = move_badge
         stack_len = len(board.move_stack)
         suppress = self._suppress_next_move_animation
         self._suppress_next_move_animation = False
@@ -1420,6 +1436,19 @@ class ChessBoardWidget(QWidget):
             animated_rect = QRectF(cx - cell * 0.50, cy - cell * 0.50, cell, cell)
             self._draw_piece(painter, animated_rect, moving_piece, lifted=use_lift, scale_factor=lift_scale)
 
+        if self.move_badge is not None:
+            badge_sq, badge_pix = self.move_badge
+            if not badge_pix.isNull():
+                dest_rect = self._square_rect(badge_sq, board_rect)
+                dpr = max(1.0, float(badge_pix.devicePixelRatio()))
+                diam = badge_pix.width() / dpr
+                bx = dest_rect.right() - diam * 0.72
+                by = dest_rect.top() - diam * 0.22
+                bounds = board_rect.adjusted(1.5, 1.5, -1.5, -1.5)
+                bx = max(bounds.left(), min(bx, bounds.right() - diam))
+                by = max(bounds.top(), min(by, bounds.bottom() - diam))
+                painter.drawPixmap(QPointF(bx, by), badge_pix)
+
         if self._dragging and self._pressed_square is not None:
             dragged = self.board.piece_at(self._pressed_square)
             if dragged is not None:
@@ -1571,6 +1600,8 @@ class MoveHistoryRow(QWidget):
         result_label: str | None = None,
         parent=None,
         is_last_row: bool = False,
+        white_classification: dict | None = None,
+        black_classification: dict | None = None,
     ):
         super().__init__(parent)
         self.setObjectName("moveHistoryRow")
@@ -1612,6 +1643,13 @@ class MoveHistoryRow(QWidget):
             "QPushButton#historyMoveButton:hover { background:#273244; border-radius:5px; }"
         )
         self.white_button.clicked.connect(lambda: self.move_selected.emit(white_after_ply))
+        _mr_api = _move_review_api()
+        if _mr_api is not None and white_classification is not None:
+            self.white_button.setIcon(_mr_api.render_badge_icon(white_classification["kind"], 16))
+            self.white_button.setIconSize(QSize(16, 16))
+            wtip = self.white_button.toolTip()
+            wtag = f"{white_classification['symbol']} {white_classification['label']} — {white_classification['reason']}"
+            self.white_button.setToolTip(f"{wtag}\n{wtip}" if wtip else wtag)
 
         black_text = move_display_text(black_san or "—", black_meta)
         self.black_button = QPushButton(black_text)
@@ -1634,6 +1672,12 @@ class MoveHistoryRow(QWidget):
         )
         if black_after_ply is not None:
             self.black_button.clicked.connect(lambda: self.move_selected.emit(black_after_ply))
+            if _mr_api is not None and black_classification is not None:
+                self.black_button.setIcon(_mr_api.render_badge_icon(black_classification["kind"], 16))
+                self.black_button.setIconSize(QSize(16, 16))
+                btip = self.black_button.toolTip()
+                btag = f"{black_classification['symbol']} {black_classification['label']} — {black_classification['reason']}"
+                self.black_button.setToolTip(f"{btag}\n{btip}" if btip else btag)
 
         layout.addWidget(number)
         layout.addWidget(self.white_button, 1)
@@ -3092,6 +3136,10 @@ class MainWindow(QMainWindow):
         self._review_branch_moves: list[str] = []
         self._review_top_moves: list[dict] = []
         self._saved_ply_top_moves: list[list[dict]] = []
+        self._move_classifications: list[dict] = []
+        self._branch_move_classification: dict | None = None
+        self._pending_branch_move_context: tuple[chess.Board, chess.Move] | None = None
+        self._position_top_moves_cache: dict[str, list[dict]] = {}
         self._analysis_box_open = False
         self._top_moves_status = ""
         self._top_moves_request_id = 0
@@ -3239,6 +3287,59 @@ class MainWindow(QMainWindow):
         self.board_only_left_spacer = QWidget()
         self.board_only_left_spacer.setFixedWidth(250)
         self.board_only_left_spacer.setVisible(False)
+        left_side_layout = QVBoxLayout(self.board_only_left_spacer)
+        left_side_layout.setContentsMargins(8, 0, 8, 0)
+        left_side_layout.setSpacing(0)
+        left_side_layout.addStretch(1)
+        self.board_only_clock_card = QFrame(self.board_only_left_spacer)
+        self.board_only_clock_card.setObjectName("boardOnlyClockCard")
+        self.board_only_clock_card.setStyleSheet(
+            "QFrame#boardOnlyClockCard { background:#0A1120; border:1px solid #243652; border-radius:14px; }"
+        )
+        boc_layout = QVBoxLayout(self.board_only_clock_card)
+        boc_layout.setContentsMargins(12, 12, 12, 12)
+        boc_layout.setSpacing(10)
+
+        def _make_full_board_clock_box(default_caption: str) -> tuple[QFrame, QLabel, QLabel]:
+            box = QFrame()
+            box.setStyleSheet(
+                "QFrame { background:#0E1628; border:1px solid #1E2E48; border-radius:10px; }"
+            )
+            bl = QVBoxLayout(box)
+            bl.setContentsMargins(12, 10, 12, 10)
+            bl.setSpacing(3)
+            cap = QLabel(default_caption)
+            cap.setStyleSheet(
+                "color:#94A3B8; font-size:8.2pt; font-weight:800; letter-spacing:1px; border:0; background:transparent;"
+            )
+            val = QLabel("∞")
+            val.setStyleSheet(
+                "color:#CBD5E1; font-family:Consolas; font-size:20pt; font-weight:900; border:0; background:transparent;"
+            )
+            bl.addWidget(cap)
+            bl.addWidget(val)
+            return box, cap, val
+
+        self.board_only_top_clock_box, self.board_only_top_clock_caption, self.board_only_top_clock_value = (
+            _make_full_board_clock_box("⚫  BLACK")
+        )
+        self.board_only_clock_mode_label = QLabel("UNTIMED GAME")
+        self.board_only_clock_mode_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.board_only_clock_mode_label.setWordWrap(True)
+        self.board_only_clock_mode_label.setStyleSheet(
+            "color:#7D93B2; font-size:7.8pt; font-weight:800; letter-spacing:0.8px; border:0; background:transparent;"
+        )
+        self.board_only_bottom_clock_box, self.board_only_bottom_clock_caption, self.board_only_bottom_clock_value = (
+            _make_full_board_clock_box("⚪  WHITE")
+        )
+        boc_layout.addWidget(self.board_only_top_clock_box)
+        boc_layout.addWidget(self.board_only_clock_mode_label)
+        boc_layout.addWidget(self.board_only_bottom_clock_box)
+        self.board_only_clock_card.setVisible(False)
+        left_side_layout.addWidget(self.board_only_clock_card)
+        left_side_layout.addStretch(1)
+        self.board_right_balance_spacer = QWidget()
+        self.board_right_balance_spacer.setVisible(False)
         self.board_only_ultron_panel = QWidget()
         self.board_only_ultron_panel.setFixedWidth(250)
         ultron_side_layout = QVBoxLayout(self.board_only_ultron_panel)
@@ -3341,6 +3442,7 @@ class MainWindow(QMainWindow):
         board_area.addWidget(self.evaluation_graph, 0)
         board_area.addWidget(self.board_widget, 12)
         board_area.addStretch(1)
+        board_area.addWidget(self.board_right_balance_spacer, 0)
         board_area.addWidget(self.board_only_ultron_panel, 0)
         board_layout.addLayout(board_area, 1)
 
@@ -3366,22 +3468,26 @@ class MainWindow(QMainWindow):
         side_layout.setContentsMargins(14, 13, 14, 12)
         side_layout.setSpacing(6)
 
+        self.match_status_container = QWidget()
+        ms_layout = QVBoxLayout(self.match_status_container)
+        ms_layout.setContentsMargins(0, 0, 0, 0)
+        ms_layout.setSpacing(6)
         match_title = QLabel("MATCH STATUS")
         match_title.setObjectName("sectionTitle")
-        side_layout.addWidget(match_title)
+        ms_layout.addWidget(match_title)
         self.status_label = QLabel("")
         self.status_label.setObjectName("statusText")
         self.status_label.setWordWrap(True)
-        side_layout.addWidget(self.status_label)
+        ms_layout.addWidget(self.status_label)
         self.result_banner = QLabel("")
         self.result_banner.setObjectName("actualResultBanner")
         self.result_banner.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.result_banner.setVisible(False)
-        side_layout.addWidget(self.result_banner)
+        ms_layout.addWidget(self.result_banner)
 
         self.player_label = QLabel("You are playing White")
         self.player_label.setObjectName("mutedText")
-        side_layout.addWidget(self.player_label)
+        ms_layout.addWidget(self.player_label)
         self.ai_speaker_strip = QWidget()
         speaker_strip_layout = QHBoxLayout(self.ai_speaker_strip)
         speaker_strip_layout.setContentsMargins(0, 2, 0, 2)
@@ -3395,10 +3501,11 @@ class MainWindow(QMainWindow):
         speaker_strip_layout.addWidget(self.white_ai_speaker_pill, 1)
         speaker_strip_layout.addWidget(self.black_ai_speaker_pill, 1)
         self.ai_speaker_strip.setVisible(False)
-        side_layout.addWidget(self.ai_speaker_strip)
+        ms_layout.addWidget(self.ai_speaker_strip)
         self.analysis_label = UltronCommentBanner("AWAITING COMMAND. INITIALIZE A MATCH TO BEGIN.")
-        side_layout.addWidget(self.analysis_label)
+        ms_layout.addWidget(self.analysis_label)
         self.analysis_label.comment_changed.connect(self._on_ultron_comment)
+        side_layout.addWidget(self.match_status_container)
 
         self.match_controls_container = QWidget()
         mc_layout = QVBoxLayout(self.match_controls_container)
@@ -3481,6 +3588,7 @@ class MainWindow(QMainWindow):
 
         self.analysis_box = QFrame()
         self.analysis_box.setObjectName("historyPanel")
+        self.analysis_box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         self.top_moves_panel = self.analysis_box
         top_layout = QVBoxLayout(self.analysis_box)
         top_layout.setContentsMargins(12, 12, 12, 12)
@@ -3519,6 +3627,38 @@ class MainWindow(QMainWindow):
         self.stockfish_progress.setFormat("Stockfish review · %p%")
         self.stockfish_progress.setVisible(False)
         top_layout.addWidget(self.stockfish_progress)
+        self.move_classification_card = QFrame()
+        self.move_classification_card.setMinimumHeight(54)
+        self.move_classification_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.move_classification_card.setStyleSheet(
+            "QFrame { background:#0E1626; border:1px solid #263854; border-radius:8px; }"
+        )
+        mc_card_layout = QHBoxLayout(self.move_classification_card)
+        mc_card_layout.setContentsMargins(10, 7, 10, 7)
+        mc_card_layout.setSpacing(10)
+        self.move_class_icon_label = QLabel()
+        self.move_class_icon_label.setFixedSize(28, 28)
+        self.move_class_icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.move_class_icon_label.setStyleSheet("border:0; background:transparent;")
+        mc_text_col = QVBoxLayout()
+        mc_text_col.setSpacing(2)
+        self.move_class_title_label = QLabel("")
+        self.move_class_title_label.setMinimumHeight(20)
+        self.move_class_title_label.setStyleSheet(
+            "font-size:10pt; font-weight:800; border:0; background:transparent;"
+        )
+        self.move_class_reason_label = QLabel("")
+        self.move_class_reason_label.setMinimumHeight(18)
+        self.move_class_reason_label.setWordWrap(True)
+        self.move_class_reason_label.setStyleSheet(
+            "font-size:8.3pt; color:#9FB2CC; border:0; background:transparent;"
+        )
+        mc_text_col.addWidget(self.move_class_title_label)
+        mc_text_col.addWidget(self.move_class_reason_label)
+        mc_card_layout.addWidget(self.move_class_icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        mc_card_layout.addLayout(mc_text_col, 1)
+        self.move_classification_card.setVisible(False)
+        top_layout.addWidget(self.move_classification_card)
         self.top_moves_status_label = QLabel("")
         self.top_moves_status_label.setObjectName("mutedText")
         self.top_moves_status_label.setWordWrap(True)
@@ -3748,9 +3888,32 @@ class MainWindow(QMainWindow):
             return
         self.show_review_position(target_ply)
 
+    def _recompute_move_classifications(self, scores: list[int], top_moves_by_ply: list[list[dict]]):
+        api = _move_review_api()
+        if api is not None and scores and len(scores) == len(self.board.move_stack) + 1:
+            self._move_classifications = api.classify_game_moves(
+                [m.uci() for m in self.board.move_stack],
+                scores,
+                top_moves_by_ply,
+            )
+        else:
+            self._move_classifications = []
+        self._last_history_signature = None
+
+    def _active_review_classification(self) -> dict | None:
+        if self.game_active or not self.review_mode or _move_review_api() is None:
+            return None
+        if self._review_branch_board is not None:
+            return self._branch_move_classification
+        if 1 <= self.review_ply <= len(self._move_classifications):
+            return self._move_classifications[self.review_ply - 1]
+        return None
+
     def _clear_review_branch(self):
         self._review_branch_board = None
         self._review_branch_moves.clear()
+        self._branch_move_classification = None
+        self._pending_branch_move_context = None
         self.selected_square = None
         self.evaluation_graph.set_live_score_override(None)
         self._apply_saved_ply_analysis()
@@ -3760,8 +3923,14 @@ class MainWindow(QMainWindow):
         branch = self._review_branch_board
         if branch is None:
             branch = self._board_at_ply(self.review_ply)
+            if 0 <= self.review_ply < len(self._saved_ply_top_moves):
+                self._position_top_moves_cache[branch.fen()] = list(
+                    self._saved_ply_top_moves[self.review_ply]
+                )
         if move not in branch.legal_moves:
             return
+        self._pending_branch_move_context = (branch.copy(stack=False), move)
+        self._branch_move_classification = None
         prefix = f"{branch.fullmove_number}." if branch.turn == chess.WHITE else f"{branch.fullmove_number}..."
         san = branch.san(move)
         branch.push(move)
@@ -3861,6 +4030,7 @@ class MainWindow(QMainWindow):
             return
         self._review_top_moves = list(results)
         self._top_moves_status = "" if results else "No legal moves in this position."
+        self._position_top_moves_cache[self._board_for_display().fen()] = list(results)
         if self._review_branch_board is not None:
             if results:
                 branch_score_cp = int(results[0]["score_cp"])
@@ -3876,6 +4046,18 @@ class MainWindow(QMainWindow):
                 branch_score_cp = 0
                 self.status_label.setText(
                     f"What-if eval: {format_stockfish_score(branch_score_cp)} · Position is game over."
+                )
+            api = _move_review_api()
+            if api is not None and self._pending_branch_move_context is not None:
+                before_b, played_mv = self._pending_branch_move_context
+                parent_top = self._position_top_moves_cache.get(before_b.fen(), [])
+                self._branch_move_classification = api.classify_single_move(
+                    before_b,
+                    played_mv,
+                    parent_top,
+                    after_white_cp=branch_score_cp,
+                    ply=self.review_ply + len(self._review_branch_moves),
+                    allow_book=True,
                 )
             self.evaluation_graph.set_live_score_override(branch_score_cp)
             QTimer.singleShot(0, self._align_evaluation_graph)
@@ -3893,6 +4075,7 @@ class MainWindow(QMainWindow):
     def _set_analysis_box_open(self, open_box: bool):
         self._analysis_box_open = bool(open_box)
         self.analysis_box.setVisible(self._analysis_box_open)
+        self.match_status_container.setVisible(not self._analysis_box_open)
         self.match_controls_container.setVisible(not self._analysis_box_open)
 
     def _close_analysis_box(self):
@@ -3911,8 +4094,25 @@ class MainWindow(QMainWindow):
         reviewing = bool(self.review_mode)
         box_visible = bool(self._analysis_box_open)
         self.analysis_box.setVisible(box_visible)
+        self.match_status_container.setVisible(not box_visible)
         self.match_controls_container.setVisible(not box_visible)
         self.return_to_game_button.setVisible(reviewing and self._review_branch_board is not None)
+        api = _move_review_api()
+        cls_info = self._active_review_classification() if reviewing else None
+        if cls_info is not None and api is not None:
+            pix = api.render_badge_pixmap(cls_info["kind"], 28, dpr=2.0, with_ring=False)
+            self.move_class_icon_label.setPixmap(pix)
+            self.move_class_title_label.setText(f"{cls_info['san']}  ·  {cls_info['label']}")
+            self.move_class_title_label.setStyleSheet(
+                f"font-size:10pt; font-weight:800; color:{cls_info['color']}; border:0; background:transparent;"
+            )
+            self.move_class_reason_label.setText(cls_info["reason"])
+            self.move_classification_card.setStyleSheet(
+                f"QFrame {{ background:#0E1626; border:1px solid {cls_info['color']}; border-radius:8px; }}"
+            )
+            self.move_classification_card.setVisible(True)
+        else:
+            self.move_classification_card.setVisible(False)
         self.top_moves_status_label.setText(self._top_moves_status)
         self.top_moves_status_label.setVisible(bool(self._top_moves_status))
         for idx, btn in enumerate(self.top_move_buttons):
@@ -3990,6 +4190,7 @@ class MainWindow(QMainWindow):
             self.evaluation_graph.set_scores(cached["scores"])
             self.evaluation_graph.set_current_index(self.review_ply)
             self.stockfish_progress.setVisible(False)
+            self._recompute_move_classifications(cached["scores"], self._saved_ply_top_moves)
             self._apply_saved_ply_analysis()
             QTimer.singleShot(0, self._align_evaluation_graph)
             return True
@@ -4034,6 +4235,10 @@ class MainWindow(QMainWindow):
         self._review_branch_board = None
         self._review_branch_moves.clear()
         self._saved_ply_top_moves = []
+        self._move_classifications = []
+        self._branch_move_classification = None
+        self._pending_branch_move_context = None
+        self._position_top_moves_cache.clear()
         self._review_top_moves = []
         self.stockfish_review_button.setEnabled(bool(self.board.move_stack))
         self.update_status()
@@ -4047,6 +4252,37 @@ class MainWindow(QMainWindow):
             f"· {result}. Use ← / → or try your own moves."
         )
         return True
+
+    def _sync_board_centering_and_left_clock(self):
+        if not hasattr(self, "board_only_clock_card") or not hasattr(self, "board_right_balance_spacer"):
+            return
+        playing = bool(self.game_active and not self.game_is_finished())
+        show_left_clock = bool(self.board_only_mode and playing)
+        eval_shown = not self.evaluation_graph.isHidden()
+
+        self.board_only_clock_card.setVisible(show_left_clock)
+        self.board_only_left_spacer.setVisible(bool(self.board_only_mode))
+
+        if self.board_only_mode and eval_shown and not show_left_clock:
+            eval_and_gap = self.evaluation_graph.width() + 12
+            self.board_only_left_spacer.setFixedWidth(max(0, 250 - eval_and_gap))
+        else:
+            self.board_only_left_spacer.setFixedWidth(250)
+
+        if not self.board_only_mode and eval_shown:
+            inner_w = max(0, self.board_card.width() - 28)
+            board_side = max(420, self.board_widget.height())
+            bal_w = min(
+                self.evaluation_graph.width(),
+                max(0, inner_w - board_side - (self.evaluation_graph.width() + 24)),
+            )
+            if bal_w >= 8:
+                self.board_right_balance_spacer.setFixedWidth(bal_w)
+                self.board_right_balance_spacer.setVisible(True)
+            else:
+                self.board_right_balance_spacer.setVisible(False)
+        else:
+            self.board_right_balance_spacer.setVisible(False)
 
     def _set_board_only_mode(self, enabled: bool):
         self.board_only_mode = bool(enabled)
@@ -4062,6 +4298,7 @@ class MainWindow(QMainWindow):
         self.board_only_left_spacer.setVisible(self.board_only_mode)
         self.board_only_ultron_panel.setVisible(self.board_only_mode)
         self._sync_ai_speaker_ui()
+        self._sync_board_centering_and_left_clock()
         if self.board_only_mode:
             if self.analysis_label.text():
                 self._on_ultron_comment(self.analysis_label.text())
@@ -4160,6 +4397,7 @@ class MainWindow(QMainWindow):
     def _align_evaluation_graph(self):
         if not hasattr(self, "board_widget") or not hasattr(self, "evaluation_graph"):
             return
+        self._sync_board_centering_and_left_clock()
         board_rect = self.board_widget._board_rect()
         self.evaluation_graph.set_board_alignment(board_rect.top(), board_rect.bottom())
 
@@ -4167,6 +4405,7 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         if self._intro_overlay is not None and not self._intro_overlay._finished:
             self._intro_overlay.setGeometry(self.rect())
+        self._sync_board_centering_and_left_clock()
         QTimer.singleShot(0, self._align_evaluation_graph)
 
     def _heading_text(self) -> str:
@@ -4244,6 +4483,63 @@ class MainWindow(QMainWindow):
             )
         else:
             self.clock_mode_label.setText("UNTIMED GAME")
+
+        if hasattr(self, "board_only_clock_card"):
+            orientation = self.human_color if self.mode == "human" else chess.WHITE
+            top_color = not orientation
+            bottom_color = orientation
+
+            def _clock_caption(color: chess.Color) -> str:
+                side = "⚪  WHITE" if color == chess.WHITE else "⚫  BLACK"
+                if self.mode == "ai_vs_ai":
+                    return f"{side} AI · L{self.ai_levels[color]}"
+                tag = "YOU" if color == self.human_color else "AI"
+                return f"{side} · {tag}"
+
+            playing = bool(self.game_active and not self.game_is_finished())
+            for color, box, cap_lbl, val_lbl in (
+                (top_color, self.board_only_top_clock_box, self.board_only_top_clock_caption, self.board_only_top_clock_value),
+                (bottom_color, self.board_only_bottom_clock_box, self.board_only_bottom_clock_caption, self.board_only_bottom_clock_value),
+            ):
+                rem = self.clock_remaining[color]
+                if enabled and 0.0 < rem < 10.0:
+                    val_lbl.setText(f"00:{rem:04.1f}")
+                else:
+                    val_lbl.setText(format_clock(rem, enabled))
+                cap_lbl.setText(_clock_caption(color))
+                is_turn = bool(playing and self.board.turn == color)
+                if is_turn and enabled:
+                    box.setStyleSheet(
+                        "QFrame { background:#23111E; border:1.5px solid #FF3B53; border-radius:10px; }"
+                    )
+                    cap_lbl.setStyleSheet(
+                        "color:#FDA4AF; font-size:8.2pt; font-weight:800; letter-spacing:1px; border:0; background:transparent;"
+                    )
+                    val_lbl.setStyleSheet(
+                        "color:#FF4D62; font-family:Consolas; font-size:20pt; font-weight:900; border:0; background:transparent;"
+                    )
+                elif is_turn:
+                    box.setStyleSheet(
+                        "QFrame { background:#11223B; border:1.5px solid #38BDF8; border-radius:10px; }"
+                    )
+                    cap_lbl.setStyleSheet(
+                        "color:#7DD3FC; font-size:8.2pt; font-weight:800; letter-spacing:1px; border:0; background:transparent;"
+                    )
+                    val_lbl.setStyleSheet(
+                        "color:#FFFFFF; font-family:Consolas; font-size:20pt; font-weight:900; border:0; background:transparent;"
+                    )
+                else:
+                    box.setStyleSheet(
+                        "QFrame { background:#0E1628; border:1px solid #1E2E48; border-radius:10px; }"
+                    )
+                    cap_lbl.setStyleSheet(
+                        "color:#94A3B8; font-size:8.2pt; font-weight:800; letter-spacing:1px; border:0; background:transparent;"
+                    )
+                    val_lbl.setStyleSheet(
+                        "color:#CBD5E1; font-family:Consolas; font-size:20pt; font-weight:900; border:0; background:transparent;"
+                    )
+            self.board_only_clock_mode_label.setText(self.clock_mode_label.text())
+            self._sync_board_centering_and_left_clock()
 
     def _on_clock_tick(self):
         now = time.monotonic()
@@ -4390,6 +4686,8 @@ class MainWindow(QMainWindow):
         self.review_ply = max(0, min(int(ply), len(self.board.move_stack)))
         self._review_branch_board = None
         self._review_branch_moves.clear()
+        self._branch_move_classification = None
+        self._pending_branch_move_context = None
         # At the newest ply, return to the live board so the user can play.
         self.review_mode = not (self.game_active and self.review_ply >= len(self.board.move_stack))
         self.selected_square = None
@@ -4584,6 +4882,14 @@ class MainWindow(QMainWindow):
                     best_arrow = (best_move.from_square, best_move.to_square)
             except ValueError:
                 best_arrow = None
+        move_badge = None
+        _mr_api = _move_review_api()
+        _cls_info = self._active_review_classification()
+        if _mr_api is not None and _cls_info is not None and display_board.move_stack:
+            _diam = max(20, int(round(min(self.board_widget.width(), self.board_widget.height()) / 8.0 * 0.34)))
+            _dpr = max(1.0, float(self.board_widget.devicePixelRatioF()))
+            _pix = _mr_api.render_badge_pixmap(_cls_info["kind"], _diam, dpr=_dpr, with_ring=True)
+            move_badge = (display_board.peek().to_square, _pix)
         self.board_widget.set_position(
             display_board,
             orientation,
@@ -4599,6 +4905,7 @@ class MainWindow(QMainWindow):
             annotation_arrows=[] if self.review_mode else arrows,
             animate_move=not allow_premove,
             best_move_arrow=best_arrow,
+            move_badge=move_badge,
         )
         if hasattr(self, "start_pos_button"):
             self.start_pos_button.setEnabled(bool(self.board.move_stack))
@@ -4615,6 +4922,7 @@ class MainWindow(QMainWindow):
             self.actual_winner,
             self.actual_draw,
             len(self.move_metrics),
+            len(self._move_classifications) if not self.game_active else 0,
         )
         if history_signature != self._last_history_signature:
             self._last_history_signature = history_signature
@@ -4643,6 +4951,17 @@ class MainWindow(QMainWindow):
                     result_label = self._actual_result_label()
                 if offset + 2 >= len(move_stack):
                     latest_side = "black" if black_san is not None else "white"
+                white_cls = (
+                    self._move_classifications[white_after_ply - 1]
+                    if (not self.game_active and 1 <= white_after_ply <= len(self._move_classifications))
+                    else None
+                )
+                black_cls = (
+                    self._move_classifications[black_after_ply - 1]
+                    if (not self.game_active and black_after_ply is not None
+                        and 1 <= black_after_ply <= len(self._move_classifications))
+                    else None
+                )
                 row_widget = MoveHistoryRow(
                     move_number,
                     white_san,
@@ -4656,6 +4975,8 @@ class MainWindow(QMainWindow):
                     self.move_metrics.get(black_after_ply) if black_after_ply is not None else None,
                     result_label,
                     is_last_row=(offset + 2 >= len(move_stack)),
+                    white_classification=white_cls,
+                    black_classification=black_cls,
                 )
                 if result_label:
                     self.history_list.setToolTip(
@@ -4694,6 +5015,7 @@ class MainWindow(QMainWindow):
             self.review_position_label.setText("MATCH COMPLETE · Click a move or use ← / → to review.")
 
         self._update_review_panel()
+        self._sync_board_centering_and_left_clock()
         self.undo_button.setEnabled(
             (bool(self.board.move_stack) or self.claimed_draw is not None)
             and not self._clock_expired
@@ -4977,6 +5299,10 @@ class MainWindow(QMainWindow):
         self._cancel_top_moves_worker(wait=True)
         self._review_branch_board = None
         self._review_branch_moves.clear()
+        self._move_classifications = []
+        self._branch_move_classification = None
+        self._pending_branch_move_context = None
+        self._position_top_moves_cache.clear()
         self._review_top_moves = []
         self._set_analysis_box_open(False)
         self.premove = None
@@ -5078,6 +5404,10 @@ class MainWindow(QMainWindow):
         self.review_mode = False
         self.game_active = True
         self._game_over_announced = False
+        self._move_classifications = []
+        self._branch_move_classification = None
+        self._pending_branch_move_context = None
+        self._position_top_moves_cache.clear()
         self._clock_last_tick = time.monotonic()
         self.clock_timer.start()
 
@@ -5474,6 +5804,7 @@ class MainWindow(QMainWindow):
             top_by_ply = []
         numeric_scores = [int(value) for value in raw_scores]
         self._saved_ply_top_moves = top_by_ply
+        self._recompute_move_classifications(numeric_scores, self._saved_ply_top_moves)
         if os.environ.get("QT_QPA_PLATFORM", "").lower() != "offscreen" and numeric_scores:
             try:
                 self.game_memory.save_analysis_for_moves(
