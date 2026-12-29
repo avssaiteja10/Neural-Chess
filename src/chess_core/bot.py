@@ -11,6 +11,7 @@ import torch
 from src.device import resolve_device, print_device_report
 from src.runtime_paths import resolve_app_path
 from src.chess_core.encoding import encode_board, move_to_index
+from src.chess_core.game_state import automatic_outcome
 from src.chess_core.search import choose_search_move
 from src.model.network import ChessPolicyNet
 
@@ -161,7 +162,7 @@ class NeuralChessBot:
         if not 1 <= int(level) <= 10:
             raise ValueError("level must be between 1 and 10")
 
-        if board.is_game_over(claim_draw=False):
+        if automatic_outcome(board) is not None:
             return None
 
         legal_moves = list(board.legal_moves)

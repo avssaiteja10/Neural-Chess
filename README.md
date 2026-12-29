@@ -75,7 +75,7 @@ python -m src.training.evaluate --fen "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKB
 python -m src.gui.main
 ```
 
-Choose White or Black and a level from 1–10, then click **New game**. If you choose Black, the bot makes the opening move. The GUI supports legal moves, castling, en passant, check/checkmate, and automatic draw detection through `python-chess`. Human promotion offers queen, rook, bishop, or knight. Threefold repetition and the 50-move rule are claimable draws and require an explicit Claim draw action; 75-move and fivefold-repetition draws are automatic.
+Choose White or Black and a level from 1–10, then click **New game**. If you choose Black, the bot makes the opening move. The GUI supports legal moves, castling, en passant, check/checkmate, and automatic draw detection through `python-chess`. Human promotion offers queen, rook, bishop, or knight. Threefold repetition and 75-move draws are automatic; the 50-move rule is a claimable draw and requires an explicit Claim Draw action.
 
 The app remembers the last accepted side, game mode, difficulty levels, and time control between launches.
 
@@ -123,4 +123,4 @@ python -m unittest discover -s tests -p "test_rules.py" -v
 python -m unittest discover -s tests -p "test_game_state.py" -v
 ```
 
-The application distinguishes automatic endings from claimable draws. A draw claim may be made in the current position or by announcing a legal intended move. The bot/search receives full move history so repetition checks remain available.
+The application distinguishes automatic endings (checkmate, stalemate, insufficient material, threefold repetition, and 75-move rule) from claimable 50-move draws. A 50-move draw claim may be made in the current position or by announcing a legal intended move. The bot/search receives full move history so repetition checks remain available.

@@ -559,6 +559,20 @@ class UiAndMemoryTests(unittest.TestCase):
         worker.run()
         self.assertLess(time.monotonic() - t0, 0.25)
 
+    def test_threefold_repetition_automatically_finishes_gui_game_as_draw(self):
+        w = self._window()
+        try:
+            w.game_active = True
+            for san in ("Nf3", "Nf6", "Ng1", "Ng8") * 2:
+                w.board.push_san(san)
+            w.update_status()
+            self.assertFalse(w.game_active)
+            self.assertTrue(w.actual_draw)
+            self.assertIsNone(w.actual_winner)
+            self.assertIn("threefold repetition", w.status_label.text().lower())
+        finally:
+            self._cleanup(w)
+
 
 if __name__ == "__main__":
     unittest.main()

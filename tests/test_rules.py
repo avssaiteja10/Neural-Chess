@@ -335,18 +335,18 @@ class SearchRulesTests(unittest.TestCase):
         self.assertEqual(board.fen(), original_fen)
         self.assertEqual(board.move_stack, original_stack)
 
-    def test_claimable_threefold_position_is_not_automatically_over(self):
+    def test_threefold_repetition_is_automatically_over_for_search(self):
         board = chess.Board()
-        cycle = ("Nf3", "Nf6", "Ng1", "Ng8")
-        for _ in range(2):
-            for san in cycle:
-                board.push_san(san)
+        for san in ("Nf3", "Nf6", "Ng1", "Ng8", "Nf3", "Nf6", "Ng1"):
+            board.push_san(san)
 
-        self.assertTrue(board.can_claim_threefold_repetition())
-        self.assertFalse(board.is_game_over(claim_draw=False))
         move = choose_search_move(board, depth=1, beam_width=3)
         self.assertIsNotNone(move)
         self.assertIn(move, board.legal_moves)
+
+        board.push_san("Ng8")
+        self.assertTrue(board.is_repetition(3))
+        self.assertIsNone(choose_search_move(board, depth=1, beam_width=3))
 
 
 class PgnAndEncodingTests(unittest.TestCase):

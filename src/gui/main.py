@@ -62,6 +62,7 @@ from src.gui.piece_assets import render_piece_pixmap
 from src.gui.sound_effects import ChessSoundEffects
 from src.chess_core.game_state import (
     DrawClaimOption,
+    automatic_outcome,
     can_claim_draw,
     draw_claim_options,
     is_game_finished,
@@ -631,7 +632,7 @@ def _terminal_centipawns(board: chess.Board) -> int | None:
     if board.is_checkmate():
         # If Black is to move and checkmated, White delivered mate (+10000).
         return 10000 if board.turn == chess.BLACK else -10000
-    if board.is_game_over(claim_draw=False):
+    if automatic_outcome(board) is not None:
         return 0
     return None
 
@@ -1749,7 +1750,7 @@ class BotWorker(QThread):
                 return
             # A bot must never leave the application waiting on None while
             # legal moves exist. Use a legal fallback for any empty response.
-            if move is None and not self.board_copy.is_game_over(claim_draw=False):
+            if move is None and automatic_outcome(self.board_copy) is None:
                 move = next(iter(self.board_copy.legal_moves), None)
             if move is not None and move not in self.board_copy.legal_moves:
                 move = next(iter(self.board_copy.legal_moves), None)
@@ -3348,7 +3349,7 @@ class MainWindow(QMainWindow):
         self.board_only_claim_draw_button.setObjectName("warmButton")
         self.board_only_claim_draw_button.setFixedHeight(36)
         self.board_only_claim_draw_button.setEnabled(False)
-        self.board_only_claim_draw_button.setToolTip("Claim a valid repetition or 50-move draw")
+        self.board_only_claim_draw_button.setToolTip("Claim a valid 50-move draw")
         self.board_only_claim_draw_button.clicked.connect(self.claim_draw)
         self.board_only_claim_draw_button.setVisible(False)
         self.board_only_forfeit_button = QPushButton("Forfeit")
@@ -3659,7 +3660,7 @@ class MainWindow(QMainWindow):
         self.claim_draw_button = QPushButton("Claim Draw")
         self.claim_draw_button.setObjectName("warmButton")
         self.claim_draw_button.setEnabled(False)
-        self.claim_draw_button.setToolTip("Claim a valid repetition or 50-move draw")
+        self.claim_draw_button.setToolTip("Claim a valid 50-move draw")
         self.claim_draw_button.clicked.connect(self.claim_draw)
         self.forfeit_button = QPushButton("Forfeit")
         self.forfeit_button.setObjectName("dangerButton")
@@ -3974,7 +3975,7 @@ class MainWindow(QMainWindow):
             self._review_top_moves = list(self._saved_ply_top_moves[self.review_ply])
             if self._review_top_moves:
                 self._top_moves_status = ""
-            elif self._board_at_ply(self.review_ply).is_game_over(claim_draw=False):
+            elif automatic_outcome(self._board_at_ply(self.review_ply)) is not None:
                 self._top_moves_status = "Position is game over."
             else:
                 self._top_moves_status = ""
@@ -5732,7 +5733,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self,
                 "Draw Cannot Be Claimed",
-                "There is no valid threefold-repetition or 50-move draw claim.",
+                "There is no valid 50-move draw claim. (Threefold repetition draws automatically.)",
             )
             return
 
@@ -6243,7 +6244,7 @@ class MainWindow(QMainWindow):
             )
             return
 
-        outcome = self.board.outcome(claim_draw=False)
+        outcome = automatic_outcome(self.board)
         if outcome is not None:
             reason = outcome.termination.name.replace("_", " ").title()
             if outcome.winner is None:

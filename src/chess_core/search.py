@@ -10,7 +10,7 @@ from threading import Event
 import chess
 
 from src.chess_core.evaluation import PIECE_VALUES, evaluate_position, piece_square_bonus
-from src.chess_core.game_state import can_claim_draw
+from src.chess_core.game_state import automatic_outcome, can_claim_draw
 
 MATE_SCORE = 1_000_000.0
 INF = math.inf
@@ -38,7 +38,7 @@ def _check_search_stop(
 
 def _terminal_score(board: chess.Board, ply: int) -> float | None:
     """Return a White-perspective terminal score, or None if play continues."""
-    outcome = board.outcome(claim_draw=False)
+    outcome = automatic_outcome(board)
     if outcome is None:
         return None
     if outcome.termination == chess.Termination.CHECKMATE:
@@ -429,7 +429,7 @@ def choose_search_move(
     stop_event: Event | None = None,
 ) -> chess.Move | None:
     """Choose a legal move with iterative-deepening alpha-beta + GM policy prior."""
-    if board.is_game_over(claim_draw=False):
+    if automatic_outcome(board) is not None:
         return None
 
     legal_moves = list(board.legal_moves)

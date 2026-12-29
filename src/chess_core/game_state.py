@@ -26,15 +26,20 @@ class DrawClaimOption:
 
 
 def automatic_outcome(board: chess.Board) -> chess.Outcome | None:
-    """Return an automatic game outcome, excluding claimable draws.
+    """Return an automatic game outcome, excluding claimable 50-move draws.
 
     Includes checkmate, stalemate, insufficient material, the 75-move rule,
-    fivefold repetition, and any python-chess variant termination. The
-    application uses standard chess, but delegating to Board keeps one source
-    of truth for the rules.
+    threefold repetition, and any python-chess variant termination. Checking
+    Board.outcome(claim_draw=False) first ensures checkmate and other board
+    terminations take precedence over threefold repetition on the final move.
     """
 
-    return board.outcome(claim_draw=False)
+    outcome = board.outcome(claim_draw=False)
+    if outcome is not None:
+        return outcome
+    if len(board.move_stack) >= 8 and board.is_repetition(3):
+        return chess.Outcome(chess.Termination.THREEFOLD_REPETITION, None)
+    return None
 
 
 def resolve_game_result(
@@ -60,19 +65,15 @@ def resolve_game_result(
 
 
 def can_claim_draw(board: chess.Board) -> bool:
-    """Fast check for a current or announced-move 3-fold/50-move claim.
+    """Fast check for a current or announced-move 50-move draw claim.
 
-    Threefold repetition cannot be claimable before at least seven plies have
-    been played: the next legal move could then create the third occurrence.
-    This avoids asking python-chess to replay an obviously too-short history.
+    Threefold repetition is an automatic draw in this application, so manual
+    draw claims apply only to the 50-move rule while the game is still active.
     """
 
-    if board.can_claim_fifty_moves():
-        return True
-    return (
-        len(board.move_stack) >= 7
-        and board.can_claim_threefold_repetition()
-    )
+    if automatic_outcome(board) is not None or board.halfmove_clock < 99:
+        return False
+    return bool(draw_claim_options(board))
 
 
 def is_game_finished(
@@ -85,12 +86,12 @@ def is_game_finished(
 
 
 def draw_claim_options(board: chess.Board) -> list[DrawClaimOption]:
-    """List valid 3-fold/50-move claims, including announced-move claims.
+    """List valid 50-move draw claims, including announced-move claims.
 
-    A player may claim when the current position already meets the relevant
-    condition, or before making a specific legal move that would meet it.
-    The intended move is not pushed permanently: a successful claim ends the
-    game before that move is played.
+    Threefold repetition ends the game automatically and is therefore not
+    offered as a manual claim. For the 50-move rule, a player may claim when
+    the current position already qualifies or before making a specific legal
+    move that reaches 50 moves without ending the game automatically.
     """
 
     if automatic_outcome(board) is not None:
@@ -98,21 +99,10 @@ def draw_claim_options(board: chess.Board) -> list[DrawClaimOption]:
 
     options: list[DrawClaimOption] = []
 
-    # Claims based on the current position. If a rule already permits an
-    # immediate claim, do not clutter the dialog with intended moves for that
-    # same rule. We still inspect the other draw rule independently.
-    current_threefold = (
-        len(board.move_stack) >= 8 and board.is_repetition(3)
-    )
-    current_fifty_moves = board.is_fifty_moves()
-
-    if current_threefold:
-        options.append(DrawClaimOption("threefold repetition"))
-
-    if current_fifty_moves:
+    # Claim based on the current position. If the 50-move rule already permits
+    # an immediate claim, do not clutter the dialog with intended moves.
+    if board.is_fifty_moves():
         options.append(DrawClaimOption("50-move rule"))
-
-    if current_threefold and current_fifty_moves:
         return options
 
     # Claims based on a declared legal move. Keep the move stack intact even
@@ -121,20 +111,12 @@ def draw_claim_options(board: chess.Board) -> list[DrawClaimOption]:
         board.push(move)
         try:
             # If this intended move itself ends the game automatically (for
-            # example, checkmate or a 75-move draw), it is not a claimable draw.
+            # example, checkmate, threefold repetition, or a 75-move draw), it
+            # is not a claimable draw.
             if automatic_outcome(board) is not None:
                 continue
 
-            if (
-                not current_threefold
-                and len(board.move_stack) >= 8
-                and board.is_repetition(3)
-            ):
-                options.append(
-                    DrawClaimOption("threefold repetition", move)
-                )
-
-            if not current_fifty_moves and board.is_fifty_moves():
+            if board.is_fifty_moves():
                 options.append(DrawClaimOption("50-move rule", move))
         finally:
             board.pop()
